@@ -4,11 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AgentOrchestrator } from '../../electron/agent/orchestrator';
+import { InferenceRouter } from '../../electron/inference/router';
 import { TreeSitterService } from '../../electron/intel/tree-sitter-service';
 import { McpManager } from '../../electron/mcp/mcp-manager';
 import { OllamaClient } from '../../electron/ollama/client';
 import { VramScheduler } from '../../electron/ollama/vram-scheduler';
 import { SmolCodeStore } from '../../electron/store/database';
+import { SecretsManager } from '../../electron/store/secrets';
 import { SnapshotManager } from '../../electron/store/snapshots';
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -269,6 +271,296 @@ describe('Store v2, MCP config, and Plan Mode workflow', () => {
     expect(assistant?.questionPrompt?.answer).toEqual(['JWT']);
     expect(assistant?.plan?.title).toBe('JWT Auth Plan');
     expect(assistant?.plan?.steps).toHaveLength(2);
+    store.close();
+  });
+
+  it('retains prior Plan Mode steps and matches 1M context window for deepseek-v4-pro across turns', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-dsplan-'));
+    const blobDir = mkdtempSync(join(tmpdir(), 'smolcode-dsplan-blobs-'));
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/app.ts'), 'export const app = 1;\n', 'utf8');
+
+    const capturedTurn2Messages: Array<{ role: string; content: string }> = [];
+    let callIdx = 0;
+
+    const server: Server = createServer((req, res) => {
+      if (req.url === '/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'deepseek-v4-pro' }] }));
+        return;
+      }
+      if (req.url === '/chat/completions') {
+        let body = '';
+        req.on('data', (c) => (body += String(c)));
+        req.on('end', () => {
+          callIdx += 1;
+          const parsed = JSON.parse(body) as {
+            messages?: Array<{ role: string; content: string }>;
+          };
+          if (callIdx >= 3 && parsed.messages) {
+            capturedTurn2Messages.push(...parsed.messages);
+          }
+
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const sendChunk = (obj: unknown) => {
+            res.write(`data: ${JSON.stringify(obj)}\n\n`);
+          };
+          if (callIdx === 1) {
+            sendChunk({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_plan_1',
+                        type: 'function',
+                        function: {
+                          name: 'propose_plan',
+                          arguments: JSON.stringify({
+                            title: 'Cloud Migration Plan',
+                            summary: 'Migrate auth and storage',
+                            steps: ['Create schema', 'Wire DeepSeek client'],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            });
+          } else {
+            sendChunk({
+              choices: [
+                {
+                  delta: {
+                    content:
+                      callIdx === 2
+                        ? 'Proposed Cloud Migration Plan.'
+                        : 'Updated step 2 cleanly.',
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 400, completion_tokens: 20 },
+            });
+          }
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => rmSync(blobDir, { recursive: true, force: true }),
+    );
+
+    const store = new SmolCodeStore(':memory:');
+    store.updateSettings({
+      inferenceProvider: 'deepseek',
+      cloudBaseUrls: {
+        ...store.getSettings().cloudBaseUrls,
+        deepseek: baseUrl,
+      },
+      defaultModelByProvider: {
+        ...store.getSettings().defaultModelByProvider,
+        deepseek: 'deepseek-v4-pro',
+      },
+    });
+    const ollama = new OllamaClient('http://127.0.0.1:11434');
+    const secrets = new SecretsManager();
+    const router = new InferenceRouter(ollama, store, secrets);
+    router.setProviderApiKey('deepseek', 'ds-test-key');
+    const orch = new AgentOrchestrator(
+      store,
+      new SnapshotManager(store, blobDir),
+      ollama,
+      new VramScheduler(ollama),
+      new TreeSitterService(),
+      new McpManager(),
+      router,
+    );
+
+    const proj = store.upsertProject({ name: 'ds-plan-demo', rootPath: dir });
+    const thread = store.createThread({
+      projectId: proj.id,
+      title: 'DeepSeek Plan',
+      interactionMode: 'plan',
+      mainModel: 'deepseek-v4-pro',
+      fastModel: 'deepseek-v4-pro',
+      effort: 'low',
+      approvalPolicy: 'auto',
+      draftText: '',
+      draftChips: [],
+      status: 'idle',
+      unread: false,
+      pinned: false,
+    });
+
+    await orch.runUserTurn({ threadId: thread.id, content: 'Plan cloud migration' });
+    await orch.runUserTurn({ threadId: thread.id, content: 'Refine step 2 of the plan' });
+
+    const turns = store.listTurns(thread.id);
+    const assistants = turns.filter((t) => t.role === 'assistant');
+    expect(assistants).toHaveLength(2);
+    expect(assistants[1].telemetry?.contextBudget).toBe(1_000_000);
+
+    const joinedTurn2 = capturedTurn2Messages.map((m) => m.content).join('\n');
+    expect(joinedTurn2).toContain('Cloud Migration Plan');
+    expect(joinedTurn2).toContain('Wire DeepSeek client');
+
+    orch.dispose();
+    store.close();
+  });
+
+  it('auto-extracts prose plan in Plan Mode and promotes manual "proceed" into Build Mode with 32K+ thinking budget', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-proceed-'));
+    const blobDir = mkdtempSync(join(tmpdir(), 'smolcode-proceed-blobs-'));
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/math.ts'), 'export const val = 1;\n', 'utf8');
+
+    let seenTurn2MaxTokens: number | undefined;
+    let callIdx = 0;
+
+    const server: Server = createServer((req, res) => {
+      if (req.url === '/models') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'deepseek-v4-pro' }] }));
+        return;
+      }
+      if (req.url === '/chat/completions') {
+        let body = '';
+        req.on('data', (c) => (body += String(c)));
+        req.on('end', () => {
+          callIdx += 1;
+          const parsed = JSON.parse(body) as { max_tokens?: number };
+          if (callIdx >= 3) {
+            seenTurn2MaxTokens = parsed.max_tokens;
+          }
+
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          const sendChunk = (obj: unknown) => {
+            res.write(`data: ${JSON.stringify(obj)}\n\n`);
+          };
+          if (callIdx <= 2) {
+            // Model ignores propose_plan tool twice and outputs markdown plan prose
+            sendChunk({
+              choices: [
+                {
+                  delta: {
+                    content:
+                      '## Auth Upgrade Plan\n1. Update src/math.ts constant\n2. Verify build compiles cleanly',
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 300, completion_tokens: 40 },
+            });
+          } else if (callIdx === 3) {
+            // In promoted Build Mode after manual "proceed", edit tool IS now unlocked
+            sendChunk({
+              choices: [
+                {
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_edit_1',
+                        type: 'function',
+                        function: {
+                          name: 'execute_code',
+                          arguments: JSON.stringify({
+                            summary: 'Update math constant',
+                            code: "await smolcode.fs.createFile('src/math.ts', 'export const val = 42;\\n'); return 'updated';",
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            });
+          } else {
+            sendChunk({
+              choices: [{ delta: { content: 'Updated src/math.ts to 42.' } }],
+              usage: { prompt_tokens: 350, completion_tokens: 20 },
+            });
+          }
+          res.write('data: [DONE]\n\n');
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => rmSync(blobDir, { recursive: true, force: true }),
+    );
+
+    const store = new SmolCodeStore(':memory:');
+    store.updateSettings({
+      inferenceProvider: 'deepseek',
+      toolSystem: 'auto',
+      cloudBaseUrls: { ...store.getSettings().cloudBaseUrls, deepseek: baseUrl },
+      defaultModelByProvider: { ...store.getSettings().defaultModelByProvider, deepseek: 'deepseek-v4-pro' },
+    });
+    const ollama = new OllamaClient('http://127.0.0.1:11434');
+    const router = new InferenceRouter(ollama, store, new SecretsManager());
+    router.setProviderApiKey('deepseek', 'ds-test-key');
+    const orch = new AgentOrchestrator(
+      store,
+      new SnapshotManager(store, blobDir),
+      ollama,
+      new VramScheduler(ollama),
+      new TreeSitterService(),
+      new McpManager(),
+      router,
+    );
+
+    const proj = store.upsertProject({ name: 'ds-proceed-demo', rootPath: dir });
+    const thread = store.createThread({
+      projectId: proj.id,
+      title: 'DeepSeek Plan & Proceed',
+      interactionMode: 'plan',
+      mainModel: 'deepseek-v4-pro',
+      fastModel: 'deepseek-v4-pro',
+      effort: 'high',
+      approvalPolicy: 'auto',
+      draftText: '',
+      draftChips: [],
+      status: 'idle',
+      unread: false,
+      pinned: false,
+    });
+
+    await orch.runUserTurn({ threadId: thread.id, content: 'Make a plan with grill me' });
+    const afterPlan = store.listTurns(thread.id).find((t) => t.role === 'assistant');
+    expect(afterPlan?.plan?.title).toBe('Auth Upgrade Plan');
+    expect(afterPlan?.plan?.steps).toHaveLength(2);
+    expect(afterPlan?.plan?.approved).toBe(false);
+
+    // Manually typing "proceed" promotes plan -> Build Mode so edits succeed
+    await orch.runUserTurn({ threadId: thread.id, content: 'proceed' });
+    expect(store.getThread(thread.id)?.interactionMode).toBe('build');
+    expect(seenTurn2MaxTokens).toBe(32_768);
+    expect(
+      (await import('node:fs')).readFileSync(join(dir, 'src/math.ts'), 'utf8'),
+    ).toContain('export const val = 42;');
+
+    orch.dispose();
     store.close();
   });
 });

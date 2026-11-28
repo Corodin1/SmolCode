@@ -170,7 +170,12 @@ select:focus-visible,
   z-index: var(--z-sticky);
 }
 
-.resize-handle-v:hover,
+@media (hover: hover) and (pointer: fine) {
+  .resize-handle-v:hover {
+    background: var(--focus-ring);
+  }
+}
+
 .resize-handle-v[data-dragging='true'] {
   background: var(--focus-ring);
 }
@@ -182,7 +187,12 @@ select:focus-visible,
   background: transparent;
 }
 
-.resize-handle-h:hover,
+@media (hover: hover) and (pointer: fine) {
+  .resize-handle-h:hover {
+    background: var(--focus-ring);
+  }
+}
+
 .resize-handle-h[data-dragging='true'] {
   background: var(--focus-ring);
 }
@@ -268,6 +278,12 @@ select:focus-visible,
   overflow: hidden;
 }
 
+.thread-composer-stage[data-centered-empty='true'] {
+  align-items: center;
+  justify-content: center;
+  padding: 28px 24px clamp(36px, 7vh, 72px);
+}
+
 .floating-composer-dock {
   position: absolute;
   left: 0;
@@ -283,11 +299,26 @@ select:focus-visible,
   );
 }
 
+.floating-composer-dock[data-centered='true'] {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  width: 100%;
+  padding: 0;
+  background: none;
+  pointer-events: auto;
+}
+
 .floating-composer-inner {
   max-width: var(--chat-max-width, 860px);
   margin: 0 auto;
   position: relative;
   pointer-events: auto;
+}
+
+.floating-composer-dock[data-centered='true'] .floating-composer-inner {
+  max-width: 720px;
 }
 
 .thread-latest-pill {
@@ -1733,6 +1764,101 @@ select:focus-visible,
   z-index: 0;
 }
 
+/* Antigravity Centered New-Thread Composition & Ambient Gradient */
+.ag-stage-gradient {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(
+      58% 48% at 50% 42%,
+      color-mix(in srgb, var(--accent-brand) 10%, transparent) 0%,
+      color-mix(in srgb, var(--accent-blue) 4.5%, transparent) 46%,
+      transparent 76%
+    ),
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--bg-surface) 18%, transparent) 0%,
+      transparent 48%
+    );
+}
+
+[data-theme='light'] .ag-stage-gradient {
+  background:
+    radial-gradient(
+      58% 48% at 50% 42%,
+      color-mix(in srgb, var(--accent-brand) 7%, transparent) 0%,
+      color-mix(in srgb, var(--accent-blue) 3.5%, transparent) 46%,
+      transparent 76%
+    );
+}
+
+.ag-empty-center-stack {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.ag-logo-lockup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.ag-logo-text-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.ag-logo-wordmark {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.ag-logo-workspace {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.ag-hero-emblem {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent-brand) 24%, var(--border-default));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-surface) 92%, #ffffff 8%),
+    var(--bg-elevated)
+  );
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 var(--surface-sheen);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+[data-theme='light'] .ag-hero-emblem {
+  box-shadow:
+    0 6px 20px rgba(17, 18, 22, 0.08),
+    inset 0 1px 0 var(--surface-sheen);
+}
+
 .gemini-ocean-canvas {
   display: block;
   width: 100%;
@@ -1749,4 +1875,383 @@ select:focus-visible,
     rgba(0, 0, 0, 0.45) 82%,
     rgba(0, 0, 0, 0.06) 100%
   );
+}
+
+/* ============================================================================
+   Antigravity Swarm Mission Control & Inline Swarm Card
+   ============================================================================ */
+.swarm-summary-card {
+  margin: 8px 0 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent-brand) 28%, var(--border-default));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 92%, var(--accent-brand) 8%),
+    var(--bg-elevated)
+  );
+  box-shadow: var(--bloom-brand-soft), inset 0 1px 0 var(--surface-sheen);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.swarm-summary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.swarm-summary-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.swarm-summary-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-brand-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-brand) 36%, transparent);
+  color: var(--accent-brand);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.swarm-summary-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.swarm-summary-sub {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.swarm-summary-roster {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swarm-worker-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.swarm-summary-feed {
+  font-size: 11.5px;
+  line-height: 1.4;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.swarm-pane {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-sidebar);
+  border-left: 1px solid var(--border-subtle);
+  box-shadow: inset 1px 0 0 var(--surface-sheen);
+}
+
+[data-acrylic='true'] .swarm-pane {
+  background: var(--bg-sidebar-acrylic);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+.swarm-pane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.swarm-tab-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
+}
+
+.swarm-tab-btn {
+  height: 27px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 6px;
+}
+
+.swarm-tab-btn[data-active='true'] {
+  background: var(--bg-surface-active);
+  border-color: color-mix(in srgb, var(--accent-brand) 36%, var(--border-subtle));
+  color: var(--text-primary);
+  box-shadow: var(--bloom-brand-soft);
+}
+
+.swarm-tab-badge {
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.swarm-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+}
+
+.swarm-section-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.swarm-eyebrow {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  color: var(--text-muted);
+}
+
+.swarm-goal-card,
+.swarm-thread-card,
+.swarm-worker-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.swarm-worker-card[data-running='true'] {
+  border-color: color-mix(in srgb, var(--accent-brand) 42%, var(--border-subtle));
+  box-shadow: var(--bloom-brand-soft);
+}
+
+.swarm-mini-worker-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.swarm-board-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.swarm-board-msg {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.swarm-board-msg[data-kind='blocker'] {
+  border-color: color-mix(in srgb, var(--accent-red) 45%, var(--border-subtle));
+  background: color-mix(in srgb, var(--bg-elevated) 92%, var(--accent-red) 8%);
+}
+
+.swarm-board-msg[data-kind='result'] {
+  border-color: color-mix(in srgb, var(--accent-green) 42%, var(--border-subtle));
+}
+
+.swarm-board-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.swarm-board-msg-body {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.swarm-kind-badge {
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+}
+
+.swarm-board-composer {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.swarm-worker-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.swarm-worker-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.swarm-diff-box {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-default);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.swarm-timeline-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.swarm-timeline-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-top: 4px;
+  background: var(--accent-brand);
+  flex-shrink: 0;
+}
+
+.swarm-timeline-dot[data-kind='error'],
+.swarm-timeline-dot[data-kind='kill'] {
+  background: var(--accent-red);
+}
+
+.swarm-timeline-dot[data-kind='done'],
+.swarm-timeline-dot[data-kind='merge'] {
+  background: var(--accent-green);
+}
+
+.swarm-empty {
+  padding: 18px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-default);
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+   UI/UX Polish: Message Styles, Telemetry Toggle, Refined Scrollbars
+   ============================================================================ */
+[data-message-style='editorial'] .codex-user-bubble {
+  border-radius: 12px;
+  border-color: color-mix(in srgb, var(--accent-brand) 22%, var(--border-subtle));
+  background: color-mix(in srgb, var(--bg-surface) 88%, var(--accent-brand) 6%);
+}
+
+[data-message-style='bubbles'] .codex-user-bubble {
+  border-radius: 18px 18px 4px 18px;
+  border-color: color-mix(in srgb, var(--accent-brand) 38%, var(--border-default));
+  background: color-mix(in srgb, var(--accent-brand) 16%, var(--bg-elevated));
+}
+
+[data-message-style='compact'] .codex-user-bubble {
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+[data-message-style='compact'] .codex-markdown {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[data-show-telemetry='false'] .codex-turn-telemetry {
+  display: none;
+}
+
+/* Crisp custom scrollbars matching dark/light studio surfaces */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 26%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 45%, transparent);
 }

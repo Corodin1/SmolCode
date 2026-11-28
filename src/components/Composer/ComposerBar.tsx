@@ -2,6 +2,8 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  Cloud,
+  Code2,
   Cpu,
   FilePlus2,
   ImagePlus,
@@ -9,6 +11,7 @@ import {
   Mic,
   MicOff,
   Plus,
+  Settings,
   Shield,
   Sparkles,
   Square,
@@ -19,9 +22,11 @@ import { useEffect, useRef, useState } from 'react';
 import type {
   ApprovalPolicy,
   ImageGenSize,
+  InferenceProvider,
   OllamaModelInfo,
   TelemetrySnapshot,
   ThreadRecord,
+  ToolSystemMode,
   VramStatus,
 } from '../../shared/types';
 import { FrostedSurface } from '../Common/FrostedSurface';
@@ -34,6 +39,9 @@ interface ComposerBarProps {
   models: OllamaModelInfo[];
   vram: VramStatus;
   latestTelemetry: TelemetrySnapshot | null;
+  inferenceProvider?: InferenceProvider;
+  toolSystem?: ToolSystemMode;
+  modelCatalogError?: string | null;
   showAdvancedDualModel: boolean;
   pinFastToCpu: boolean;
   activeContextTokens: number;
@@ -46,6 +54,7 @@ interface ComposerBarProps {
   statsOpen?: boolean;
   imageGenSize?: ImageGenSize;
   onChangeImageGenSize?: (size: ImageGenSize) => void;
+  onOpenModelSettings?: () => void;
   onSetStatsOpen?: (open: boolean) => void;
   onToggleFollowUpMode: () => void;
   onToggleRecording: () => void;
@@ -81,6 +90,19 @@ type OpenMenu =
   | 'stats'
   | null;
 
+const PROVIDER_LABELS: Record<InferenceProvider, string> = {
+  local: 'Local Ollama',
+  llamacpp: 'llama.cpp',
+  lmstudio: 'LM Studio',
+  vllm: 'vLLM',
+  'custom-local': 'Local OpenAI API',
+  anthropic: 'Anthropic',
+  deepseek: 'DeepSeek',
+  gemini: 'Gemini',
+  openai: 'OpenAI',
+  openrouter: 'OpenRouter',
+};
+
 function shortModelName(name: string): string {
   if (!name) return 'Select model';
   const noRepo = name.includes('/') ? name.split('/').pop() ?? name : name;
@@ -92,6 +114,9 @@ export function ComposerBar({
   models,
   vram,
   latestTelemetry,
+  inferenceProvider = 'local',
+  toolSystem = 'smolcode',
+  modelCatalogError,
   showAdvancedDualModel,
   pinFastToCpu,
   activeContextTokens,
@@ -104,6 +129,7 @@ export function ComposerBar({
   statsOpen,
   imageGenSize = '1024x1024',
   onChangeImageGenSize,
+  onOpenModelSettings,
   onSetStatsOpen,
   onToggleFollowUpMode,
   onToggleRecording,
@@ -391,10 +417,32 @@ export function ComposerBar({
             className="codex-pill pressable hover-surface"
             onClick={() => toggleMenu('main')}
             aria-expanded={openMenu === 'main'}
-            title={`Model: ${thread.mainModel || 'Not selected'}`}
+            title={`Model: ${thread.mainModel || 'Not selected'} (${PROVIDER_LABELS[inferenceProvider]} · ${toolSystem === 'codemode' ? 'Codemode' : 'SmolCode JSON'})`}
           >
-            <Cpu size={12} aria-hidden="true" />
+            {inferenceProvider === 'local' ? (
+              <Cpu size={12} aria-hidden="true" />
+            ) : (
+              <Cloud size={12} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
+            )}
+            {inferenceProvider !== 'local' && (
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: 'var(--accent-brand)',
+                }}
+              >
+                {PROVIDER_LABELS[inferenceProvider]}
+              </span>
+            )}
             <span className="codex-pill-label">{shortModelName(thread.mainModel)}</span>
+            {toolSystem === 'codemode' && (
+              <Code2
+                size={11}
+                style={{ color: 'var(--accent-green)', flexShrink: 0 }}
+                aria-label="Codemode active"
+              />
+            )}
             <ChevronDown size={11} aria-hidden="true" />
           </button>
 
@@ -409,72 +457,131 @@ export function ComposerBar({
                 position: 'absolute',
                 bottom: 34,
                 left: 0,
-                width: 295,
+                width: 310,
                 zIndex: 'var(--z-popover)',
                 '--transform-origin': 'bottom left',
               } as React.CSSProperties}
             >
-              <div style={{ maxHeight: 260, overflowY: 'auto', padding: 6 }}>
-              <div style={{ padding: '4px 8px', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>
-                Model
-              </div>
-              {models.length === 0 ? (
-                <div style={{ padding: '8px', fontSize: 12, color: 'var(--text-muted)' }}>
-                  No local models detected. Check Settings → Models.
-                </div>
-              ) : (
-                models.map((m) => (
-                  <button
-                    key={m.name}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={m.name === thread.mainModel}
-                    className="pressable hover-surface"
-                    onClick={() => {
-                      onUpdateThread({
-                        mainModel: m.name,
-                        ...(showAdvancedDualModel ? {} : { fastModel: m.name }),
-                      });
-                      setOpenMenu(null);
-                    }}
+              <div style={{ maxHeight: 280, overflowY: 'auto', padding: 6 }}>
+                <div
+                  style={{
+                    padding: '4px 8px 6px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>
+                    {PROVIDER_LABELS[inferenceProvider]} Models
+                  </span>
+                  <span
+                    className="codex-pill"
                     style={{
-                      width: '100%',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 8,
-                      padding: '6px 8px',
-                      border: 'none',
-                      borderRadius: 7,
-                      background: 'transparent',
-                      textAlign: 'left',
-                      fontSize: 12,
+                      height: 20,
+                      padding: '0 7px',
+                      fontSize: 10.5,
+                      borderColor:
+                        toolSystem === 'codemode'
+                          ? 'color-mix(in srgb, var(--accent-green) 40%, var(--border-subtle))'
+                          : 'var(--border-subtle)',
+                      color:
+                        toolSystem === 'codemode' ? 'var(--accent-green)' : 'var(--text-muted)',
                     }}
                   >
-                    <Check
-                      size={12}
-                      style={{
-                        opacity: m.name === thread.mainModel ? 1 : 0,
-                        flexShrink: 0,
+                    {toolSystem === 'codemode' ? 'Codemode' : 'SmolCode JSON'}
+                  </span>
+                </div>
+                {models.length === 0 ? (
+                  <div style={{ padding: '8px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                      {inferenceProvider === 'local'
+                        ? modelCatalogError || 'No local models detected. Check Settings → Models.'
+                        : modelCatalogError ||
+                          `Add a ${PROVIDER_LABELS[inferenceProvider]} API key in Settings → Models to load available models.`}
+                    </div>
+                    {onOpenModelSettings && (
+                      <button
+                        type="button"
+                        className="pressable hover-surface"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onOpenModelSettings();
+                        }}
+                        style={{
+                          height: 28,
+                          padding: '0 10px',
+                          borderRadius: 7,
+                          border: '1px solid var(--border-default)',
+                          background: 'var(--bg-elevated)',
+                          fontSize: 12,
+                          fontWeight: 500,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          alignSelf: 'flex-start',
+                        }}
+                      >
+                        <Settings size={12} aria-hidden="true" />
+                        <span>Open Model Settings</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  models.map((m) => (
+                    <button
+                      key={m.name}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={m.name === thread.mainModel}
+                      className="pressable hover-surface"
+                      onClick={() => {
+                        onUpdateThread({
+                          mainModel: m.name,
+                          ...(showAdvancedDualModel && inferenceProvider === 'local'
+                            ? {}
+                            : { fastModel: m.name }),
+                        });
+                        setOpenMenu(null);
                       }}
-                      aria-hidden="true"
-                    />
-                    <span
                       style={{
-                        flex: 1,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '6px 8px',
+                        border: 'none',
+                        borderRadius: 7,
+                        background: 'transparent',
+                        textAlign: 'left',
+                        fontSize: 12,
                       }}
                     >
-                      {shortModelName(m.name)}
-                    </span>
-                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                      {m.parameterSize}
-                    </span>
-                  </button>
-                ))
-              )}
+                      <Check
+                        size={12}
+                        style={{
+                          opacity: m.name === thread.mainModel ? 1 : 0,
+                          flexShrink: 0,
+                        }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {shortModelName(m.name)}
+                      </span>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {m.parameterSize}
+                      </span>
+                    </button>
+                  ))
+                )}
               </div>
             </FrostedSurface>
           )}
@@ -611,8 +718,8 @@ export function ComposerBar({
           </div>
         )}
 
-        {/* Optional Dual-Model Fast Scout Pill (only shown when enabled in Settings) */}
-        {showAdvancedDualModel && (
+        {/* Optional Dual-Model Fast Scout Pill (Local Ollama only) */}
+        {showAdvancedDualModel && inferenceProvider === 'local' && (
           <div style={{ position: 'relative' }}>
             <button
               type="button"

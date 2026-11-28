@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
-import { existsSync, rmSync } from 'node:fs';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   detectLocalImageBackends,
   isOllamaImageModelName,
@@ -13,6 +14,19 @@ import { DEFAULT_APP_SETTINGS } from '../../src/state/defaults';
 
 const servers: Server[] = [];
 const generatedFilesToClean: string[] = [];
+let isolatedModelsDir = '';
+
+beforeAll(() => {
+  isolatedModelsDir = mkdtempSync(`${tmpdir()}/smolcode-img-models-test-`);
+  process.env.SMOLCODE_IMAGE_MODELS_DIR = isolatedModelsDir;
+});
+
+afterAll(() => {
+  delete process.env.SMOLCODE_IMAGE_MODELS_DIR;
+  if (isolatedModelsDir && existsSync(isolatedModelsDir)) {
+    rmSync(isolatedModelsDir, { recursive: true, force: true });
+  }
+});
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aW0cAAAAASUVORK5CYII=';

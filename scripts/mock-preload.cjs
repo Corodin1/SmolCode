@@ -395,6 +395,11 @@ const mockApi = {
   }),
   downloadLocalImageModel: async () => ({ ok: true }),
   pickLocalImageFile: async () => null,
+  getSwarmWorktreeDiff: async () => ({ changedFiles: [], patchText: '' }),
+  mergeSwarmWorktree: async () => ({ ok: true, mergedFiles: [] }),
+  discardSwarmWorktree: async () => ({ ok: true }),
+  killSwarmWorker: async () => ({ ok: true }),
+  postSwarmMessage: async () => ({ ok: true }),
 };
 
 window.addEventListener('error', (e) => {

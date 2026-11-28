@@ -4,9 +4,12 @@ import type {
   AppSettings,
   AutomationRule,
   CenterView,
+  CloudProvider,
+  InferenceProvider,
   McpServerConfig,
   OllamaModelInfo,
   ProjectRecord,
+  ProviderKeyStatus,
   SettingsTab,
   SkillEntry,
   ThreadRecord,
@@ -17,6 +20,9 @@ import { DEFAULT_APP_SETTINGS } from './defaults';
 export function useWorkspaceStore() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [models, setModels] = useState<OllamaModelInfo[]>([]);
+  const [providerStatuses, setProviderStatuses] = useState<ProviderKeyStatus[]>([]);
+  const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
   const [vram, setVram] = useState<VramStatus>({
     totalMb: 0,
     freeMb: 0,
@@ -99,6 +105,11 @@ export function useWorkspaceStore() {
     el.setAttribute('data-glass', glassMode);
     el.setAttribute('data-acrylic', String(acrylicActive));
     el.setAttribute('data-reduce-motion', String(Boolean(settings.reduceMotion)));
+    el.setAttribute('data-code-font', settings.codeFont ?? 'jetbrains');
+    el.setAttribute('data-message-style', settings.messageStyle ?? 'editorial');
+    el.setAttribute('data-tool-timeline', settings.toolTimelineStyle ?? 'grouped');
+    el.setAttribute('data-thinking-display', settings.thinkingDisplay ?? 'auto');
+    el.setAttribute('data-show-telemetry', String(settings.showTokenTelemetry !== false));
   }, [
     resolvedTheme,
     resolvedPreset,
@@ -107,6 +118,11 @@ export function useWorkspaceStore() {
     settings.fontSize,
     settings.glassIntensity,
     settings.reduceMotion,
+    settings.codeFont,
+    settings.messageStyle,
+    settings.toolTimelineStyle,
+    settings.thinkingDisplay,
+    settings.showTokenTelemetry,
   ]);
 
   useEffect(() => {
@@ -114,19 +130,65 @@ export function useWorkspaceStore() {
   }, [miniWindow]);
 
   const hydrateModels = useCallback(
-    (loadedSettings: AppSettings, catalog: OllamaModelInfo[]) => {
+    (
+      loadedSettings: AppSettings,
+      catalog: OllamaModelInfo[],
+      providerOverride?: InferenceProvider,
+    ) => {
+      const activeProvider = providerOverride ?? loadedSettings.inferenceProvider ?? 'local';
       setModels(catalog);
-      if (catalog.length > 0 && !loadedSettings.defaultMainModel) {
-        const first = catalog[0].name;
-        const patch = {
-          defaultMainModel: first,
-          defaultFastModel: loadedSettings.defaultFastModel || first,
-        };
-        setSettings((prev) => ({ ...prev, ...patch }));
-        void window.smolcode?.updateSettings(patch);
+      if (catalog.length > 0) {
+        const providerDefault =
+          loadedSettings.defaultModelByProvider?.[activeProvider] ??
+          (activeProvider === 'local' ? loadedSettings.defaultMainModel : '');
+        const isCurrentValid =
+          Boolean(providerDefault) && catalog.some((m) => m.name === providerDefault);
+        if (!isCurrentValid) {
+          const first = catalog[0].name;
+          const nextMap = {
+            ...(loadedSettings.defaultModelByProvider ?? {}),
+            [activeProvider]: first,
+          };
+          const patch: Partial<AppSettings> = {
+            defaultMainModel: first,
+            defaultModelByProvider: nextMap,
+            ...(activeProvider === 'local'
+              ? { defaultFastModel: loadedSettings.defaultFastModel || first }
+              : {}),
+          };
+          setSettings((prev) => ({ ...prev, ...patch }));
+          void window.smolcode?.updateSettings(patch);
+        }
       }
     },
     [],
+  );
+
+  const loadModelsForProvider = useCallback(
+    async (loadedSettings: AppSettings, providerOverride?: InferenceProvider) => {
+      if (!window.smolcode) return [];
+      const activeProvider = providerOverride ?? loadedSettings.inferenceProvider ?? 'local';
+      setLoadingModels(true);
+      try {
+        if (window.smolcode.fetchProviderModels) {
+          const res = await window.smolcode.fetchProviderModels(activeProvider);
+          setModelCatalogError(res.error ?? null);
+          hydrateModels(loadedSettings, res.models, activeProvider);
+          return res.models;
+        }
+        const catalog = await window.smolcode.listOllamaModels();
+        setModelCatalogError(null);
+        hydrateModels(loadedSettings, catalog, activeProvider);
+        return catalog;
+      } catch (err) {
+        setModelCatalogError(err instanceof Error ? err.message : String(err));
+        setModels([]);
+        return [];
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [hydrateModels],
   );
 
   const refreshAll = useCallback(async () => {
@@ -144,15 +206,13 @@ export function useWorkspaceStore() {
       return loadedThreads.find((t) => !t.archived)?.id ?? loadedThreads[0]?.id ?? null;
     });
 
-    void window.smolcode
-      .listOllamaModels()
-      .then((catalog) => hydrateModels(loadedSettings, catalog))
-      .catch(() => {});
+    void loadModelsForProvider(loadedSettings);
+    void window.smolcode.getProviderStatuses?.().then(setProviderStatuses).catch(() => {});
     void window.smolcode.getVramStatus().then(setVram).catch(() => {});
     void window.smolcode.listSkills(loadedProjects[0]?.id).then(setSkills).catch(() => {});
     void window.smolcode.listAutomations().then(setAutomations).catch(() => {});
     void window.smolcode.listMcpServers().then(setMcpServers).catch(() => {});
-  }, [hydrateModels]);
+  }, [loadModelsForProvider]);
 
   useEffect(() => {
     if (!window.smolcode) return;
@@ -171,9 +231,10 @@ export function useWorkspaceStore() {
         if (prev && loadedThreads.some((t) => t.id === prev)) return prev;
         return loadedThreads.find((t) => !t.archived)?.id ?? loadedThreads[0]?.id ?? null;
       });
+      void loadModelsForProvider(loadedSettings);
       void window.smolcode
-        .listOllamaModels()
-        .then((m) => !cancelled && hydrateModels(loadedSettings, m))
+        .getProviderStatuses?.()
+        .then((s) => !cancelled && setProviderStatuses(s))
         .catch(() => {});
       void window.smolcode.getVramStatus().then((v) => !cancelled && setVram(v)).catch(() => {});
       void window.smolcode
@@ -192,7 +253,7 @@ export function useWorkspaceStore() {
     return () => {
       cancelled = true;
     };
-  }, [hydrateModels]);
+  }, [loadModelsForProvider]);
 
   useEffect(() => {
     if (!activeThreadId || !window.smolcode) return;
@@ -211,11 +272,94 @@ export function useWorkspaceStore() {
     });
   }, []);
 
-  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    const next = await window.smolcode.updateSettings(patch);
-    setSettings(next);
-    return next;
-  }, []);
+  const updateSettings = useCallback(
+    async (patch: Partial<AppSettings>) => {
+      const prevProvider = settings.inferenceProvider ?? 'local';
+      const next = await window.smolcode.updateSettings(patch);
+      setSettings(next);
+
+      const nextProvider = next.inferenceProvider ?? 'local';
+      if (
+        patch.inferenceProvider !== undefined &&
+        nextProvider !== prevProvider
+      ) {
+        const catalog = await loadModelsForProvider(next, nextProvider);
+        const providerDefault =
+          next.defaultModelByProvider?.[nextProvider] ||
+          catalog[0]?.name ||
+          '';
+        if (providerDefault && next.defaultMainModel !== providerDefault) {
+          const synced = await window.smolcode.updateSettings({
+            defaultMainModel: providerDefault,
+          });
+          setSettings(synced);
+        }
+        if (activeThreadId && providerDefault) {
+          const currThread = threads.find((t) => t.id === activeThreadId);
+          const modelStillValid =
+            currThread && catalog.some((m) => m.name === currThread.mainModel);
+          if (currThread && !modelStillValid) {
+            const updatedThread = await window.smolcode.updateThread(
+              activeThreadId,
+              { mainModel: providerDefault },
+            );
+            setThreads((prev) =>
+              prev.map((t) => (t.id === activeThreadId ? updatedThread : t)),
+            );
+          }
+        }
+      } else if (patch.ollamaBaseUrl !== undefined || patch.cloudBaseUrls !== undefined) {
+        await loadModelsForProvider(next, nextProvider);
+      }
+
+      return next;
+    },
+    [activeThreadId, loadModelsForProvider, settings.inferenceProvider, threads],
+  );
+
+  const setProviderApiKey = useCallback(
+    async (provider: CloudProvider, apiKey: string) => {
+      const status = await window.smolcode.setProviderApiKey(provider, apiKey);
+      setProviderStatuses((prev) => {
+        const filtered = prev.filter((p) => p.provider !== provider);
+        return [...filtered, status];
+      });
+      if ((settings.inferenceProvider ?? 'local') === provider) {
+        const catalog = await loadModelsForProvider(settings, provider);
+        const preferred =
+          settings.defaultModelByProvider?.[provider] || catalog[0]?.name || '';
+        if (activeThreadId && preferred) {
+          const currThread = threads.find((t) => t.id === activeThreadId);
+          if (currThread && !catalog.some((m) => m.name === currThread.mainModel)) {
+            const updatedThread = await window.smolcode.updateThread(activeThreadId, {
+              mainModel: preferred,
+            });
+            setThreads((prev) =>
+              prev.map((t) => (t.id === activeThreadId ? updatedThread : t)),
+            );
+          }
+        }
+      }
+      return status;
+    },
+    [activeThreadId, loadModelsForProvider, settings, threads],
+  );
+
+  const clearProviderApiKey = useCallback(
+    async (provider: CloudProvider) => {
+      const status = await window.smolcode.clearProviderApiKey(provider);
+      setProviderStatuses((prev) => {
+        const filtered = prev.filter((p) => p.provider !== provider);
+        return [...filtered, status];
+      });
+      if ((settings.inferenceProvider ?? 'local') === provider) {
+        setModels([]);
+        setModelCatalogError(`No API key configured for ${provider}.`);
+      }
+      return status;
+    },
+    [settings.inferenceProvider],
+  );
 
   const pickAndOpenProject = useCallback(async () => {
     const project = await window.smolcode.pickProjectFolder();
@@ -321,6 +465,9 @@ export function useWorkspaceStore() {
     resolvedTheme,
     resolvedPreset,
     models,
+    providerStatuses,
+    modelCatalogError,
+    loadingModels,
     vram,
     projects,
     threads,
@@ -355,6 +502,9 @@ export function useWorkspaceStore() {
     setAutomations,
     setMcpServers,
     setModels,
+    loadModelsForProvider,
+    setProviderApiKey,
+    clearProviderApiKey,
     showToast,
     updateSettings,
     pickAndOpenProject,

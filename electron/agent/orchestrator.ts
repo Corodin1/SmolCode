@@ -6,8 +6,12 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   ComposerChip,
+  DiagnosticIssue,
+  InferenceProvider,
   McpServerConfig,
   OllamaModelInfo,
+  ProviderCacheStats,
+  ProviderModelCatalogResult,
   QuestionItem,
   QuestionOption,
   StructuredPlan,
@@ -15,19 +19,25 @@ import type {
   ThreadRecord,
   ThreadStatus,
   ToolCallLog,
+  ToolSystemMode,
   TurnRecord,
   UserQuestionPrompt,
   WorkingMemoryLedger,
 } from '../../src/shared/types';
-import { buildAstRepoSkeleton, retrieveRelevantTargets } from '../intel/ast-repo-map';
 import {
+  buildAstRepoSkeleton,
+  getSymbolNeighborhood,
+  retrieveRelevantTargets,
+} from '../intel/ast-repo-map';
+import {
+  buildAppendOnlyPriorMessages,
   buildImmutableZoneAPrefix,
   buildNonToolFallbackGuide,
-  buildStructuredTurnMemory,
   estimateTokens,
   packThreeZoneContext,
   type StepHistoryItem,
 } from '../intel/context-packer';
+import { DiagnosticDaemon, formatDiagnosticIssues } from '../intel/diagnostic-daemon';
 import {
   extractMentionedPathsFromText,
   RepoIndexer,
@@ -35,9 +45,9 @@ import {
 } from '../intel/repo-indexer';
 import type { TreeSitterService } from '../intel/tree-sitter-service';
 import type { McpManager } from '../mcp/mcp-manager';
+import { isLocalProvider } from '../inference/pricing';
+import { InferenceRouter } from '../inference/router';
 import {
-  repairAndParseToolArgs,
-  repairJsonString,
   type OllamaChatMessage,
   type OllamaClient,
   type ParsedToolCall,
@@ -45,6 +55,7 @@ import {
 import { getEffortProfile } from '../ollama/effort-profiles';
 import type { TurnPriority, VramScheduler } from '../ollama/vram-scheduler';
 import type { SmolCodeStore } from '../store/database';
+import { SecretsManager } from '../store/secrets';
 import type { SnapshotManager } from '../store/snapshots';
 import {
   discoverSkills,
@@ -54,6 +65,10 @@ import {
   saveSkillFile,
 } from '../tools/agents-skills';
 import {
+  resolveEffectiveToolSystem,
+  type ResolvedToolSystem,
+} from '../tools/adaptive-tool-policy';
+import {
   extractCodePasteBlocks,
   StreamingCodeTagFilter,
   type ParsedCodePasteBlock,
@@ -62,6 +77,7 @@ import {
 import {
   normalizeHashlineEdits,
   resolveInsideWorkdir,
+  runCopyFile,
   runCreateFile,
   runDeleteFile,
   runFindFiles,
@@ -78,6 +94,10 @@ import {
 import { commandNeedsApproval, executeSandboxedCommand } from '../tools/shell-tools';
 import { runLocalImageGeneration } from '../tools/image-gen';
 import {
+  buildCodemodeSdkPromptGuide,
+  runCodemodeScript,
+} from '../tools/codemode-executor';
+import {
   buildToolListForThread,
   FAST_SCOUT_SCHEMA,
   READ_ONLY_TOOL_NAMES,
@@ -86,11 +106,25 @@ import { runStageBVerification } from '../tools/verify-gate';
 import { runObscuraLookup } from '../tools/web-tools';
 import { LoopGuard, normalizeGuardPath, type LoopGuardResult } from './loop-guard';
 import { coalesceRangeBatch, TurnReadCache } from './read-cache';
+import {
+  buildHeuristicThreadTitle,
+  extractFallbackToolCalls,
+  isProceedApprovalPrompt,
+  looksLikeProseQuestions,
+  normalizeToolArguments,
+  parseStructuredPlanFromProse,
+  summarizeToolArgs,
+} from './fallback-parsers';
+import { SubagentManager } from './subagent-manager';
+import { SwarmManager } from './swarm-manager';
 
 interface ZoneACache {
   systemPrompt: string;
   prefixHash: string;
   prefixTokens: number;
+  inferenceProvider: InferenceProvider;
+  toolSystem: ResolvedToolSystem;
+  compactTier: boolean;
   interactionMode: ThreadRecord['interactionMode'];
   effort: ThreadRecord['effort'];
   mainModel: string;
@@ -102,6 +136,7 @@ interface ZoneACache {
   webLookupEnabled: boolean;
   toolsCapable: boolean;
   hasActivePlan: boolean;
+  enableSubagents: boolean;
 }
 
 interface ScoutPlan {
@@ -115,259 +150,11 @@ interface ScoutPlan {
   directAnswerPossible: boolean;
 }
 
-function summarizeToolArgs(name: string, args: Record<string, unknown>): string {
-  if (name === 'list_dir') return String(args.dirPath ?? '.');
-  if (name === 'find_files') return String(args.pattern ?? '*');
-  if (name === 'web_lookup') return String(args.url ?? args.query ?? 'lookup');
-  if (name === 'read_skill') return `/${String(args.name ?? '')}`;
-  if (name === 'save_skill') return `/${String(args.name ?? '')} (${String(args.scope ?? 'repo')})`;
-  if (name === 'generate_image') return String(args.prompt ?? 'image').slice(0, 60);
-  if (name === 'repo_search') return `"${String(args.query ?? '')}"`;
-  if (name === 'read_symbol')
-    return `${String(args.filePath ?? '')}::${String(args.symbolName ?? '')}`;
-  if (name === 'read_range')
-    return `${String(args.filePath ?? '')} L${String(args.startLine ?? 1)}-${String(args.endLine ?? 60)}`;
-  if (name === 'patch_file' || name === 'patch_hashline') return String(args.filePath ?? '');
-  if (name === '__code_paste_write') return String(args.filePath ?? '');
-  if (name === '__code_paste_symbol')
-    return `${String(args.filePath ?? '')}::${String(args.symbolName ?? '')}`;
-  if (name === '__code_paste_range')
-    return `${String(args.filePath ?? '')} L${String(args.startLine ?? 1)}-${String(args.endLine ?? 1)}`;
-  if (name === 'create_file' || name === 'delete_file') return String(args.filePath ?? '');
-  if (name === 'move_file') return `${String(args.fromPath ?? '')} -> ${String(args.toPath ?? '')}`;
-  if (name === 'run_command') return String(args.command ?? '');
-  if (name === 'propose_plan') return String(args.title ?? 'Implementation plan');
-  if (name === 'update_plan_step') return `${String(args.stepId ?? '')} -> ${String(args.status ?? '')}`;
-  if (name === 'request_user_input') return String(args.question ?? 'Clarifying question');
-  if (name === 'finish_turn') return 'verify & summarize';
-  return JSON.stringify(args).slice(0, 80);
-}
-
-function extractFallbackToolCalls(
-  content: string,
-  thinking?: string,
-): ParsedToolCall[] {
-  const calls: ParsedToolCall[] = [];
-
-  const pushJsonTool = (rawJson: string) => {
-    try {
-      const repaired = repairJsonString(rawJson);
-      const parsed = JSON.parse(repaired) as {
-        name?: string;
-        arguments?: Record<string, unknown> | string;
-      };
-      if (parsed.name && typeof parsed.name === 'string') {
-        const argParsed = repairAndParseToolArgs(parsed.arguments ?? {});
-        calls.push({
-          name: parsed.name.trim(),
-          arguments: argParsed.args,
-          ...(argParsed.parseError ? { parseError: argParsed.parseError } : {}),
-        });
-      }
-    } catch {
-      // Ignore malformed inline payload
-    }
-  };
-
-  const scanText = (source: string) => {
-    // 1. <tool_call>...</tool_call>
-    for (const m of source.matchAll(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi)) {
-      pushJsonTool(m[1]);
-    }
-    if (calls.length > 0) return;
-
-    // 2. Unclosed <tool_call>{...} when generation truncated at end
-    const unclosedMatch = source.match(/<tool_call>\s*(\{[\s\S]+)$/i);
-    if (unclosedMatch) {
-      pushJsonTool(unclosedMatch[1]);
-    }
-    if (calls.length > 0) return;
-
-    // 3. Qwen XML format: <function=name><parameter=key>value</parameter>...</function>
-    for (const m of source.matchAll(/<function=([a-zA-Z0-9_-]+)>([\s\S]*?)<\/function>/gi)) {
-      const args: Record<string, unknown> = {};
-      for (const pm of m[2].matchAll(/<parameter=([a-zA-Z0-9_-]+)>([\s\S]*?)<\/parameter>/gi)) {
-        const rawVal = pm[2].trim();
-        if (rawVal.startsWith('{') || rawVal.startsWith('[')) {
-          try {
-            args[pm[1]] = JSON.parse(repairJsonString(rawVal));
-            continue;
-          } catch {
-            // Fall back to string value
-          }
-        }
-        args[pm[1]] = rawVal;
-      }
-      calls.push({ name: m[1].trim(), arguments: args });
-    }
-    if (calls.length > 0) return;
-
-    // 4. Mistral [TOOL_CALLS] [...]
-    const mistralMatch = source.match(/\[TOOL_CALLS\]\s*(\[[\s\S]*?\])/i);
-    if (mistralMatch) {
-      try {
-        const arr = JSON.parse(repairJsonString(mistralMatch[1])) as Array<{
-          name?: string;
-          arguments?: Record<string, unknown> | string;
-        }>;
-        if (Array.isArray(arr)) {
-          for (const item of arr) {
-            if (item?.name) {
-              const argParsed = repairAndParseToolArgs(item.arguments ?? {});
-              calls.push({
-                name: item.name,
-                arguments: argParsed.args,
-                ...(argParsed.parseError ? { parseError: argParsed.parseError } : {}),
-              });
-            }
-          }
-        }
-      } catch {
-        // Ignore malformed Mistral array
-      }
-    }
-    if (calls.length > 0) return;
-
-    // 5. Fenced JSON tool blocks
-    for (const m of source.matchAll(/```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/gi)) {
-      pushJsonTool(m[1]);
-    }
-    if (calls.length > 0) return;
-
-    // 6. Naked top-level JSON object {"name": "...", "arguments": {...}}
-    const trimmed = source.trim();
-    if (trimmed.startsWith('{') && trimmed.includes('"name"') && trimmed.includes('"arguments"')) {
-      pushJsonTool(trimmed);
-    }
-  };
-
-  scanText(content);
-  if (calls.length === 0 && thinking?.trim()) {
-    scanText(thinking);
-  }
-  return calls;
-}
-
-function parseFlexibleLineNumber(val: unknown): number | undefined {
-  if (typeof val === 'number') {
-    return Number.isFinite(val) ? Math.floor(val) : undefined;
-  }
-  if (typeof val === 'string') {
-    const cleaned = val.trim().replace(/^#?(?:line\s+|l(?=\d))/i, '').split(':')[0];
-    const num = Number(cleaned);
-    return Number.isFinite(num) ? Math.floor(num) : undefined;
-  }
-  return undefined;
-}
-
-function normalizeToolArguments(
-  toolName: string,
-  rawArgs: Record<string, unknown>,
-): Record<string, unknown> {
-  const args: Record<string, unknown> = { ...rawArgs };
-
-  if (args.filePath === undefined) {
-    const alias = args.path ?? args.file_path ?? args.file ?? args.targetPath;
-    if (alias !== undefined) args.filePath = alias;
-  }
-  if (toolName === 'move_file') {
-    if (args.fromPath === undefined) {
-      const alias = args.from ?? args.source ?? args.src ?? args.oldPath;
-      if (alias !== undefined) args.fromPath = alias;
-    }
-    if (args.toPath === undefined) {
-      const alias = args.to ?? args.dest ?? args.destination ?? args.newPath;
-      if (alias !== undefined) args.toPath = alias;
-    }
-  }
-  if (toolName === 'read_symbol' && args.symbolName === undefined) {
-    const alias = args.symbol ?? args.name;
-    if (alias !== undefined) args.symbolName = alias;
-  }
-  if (toolName === 'read_range') {
-    const rawStart = args.startLine ?? args.start ?? args.start_line ?? args.fromLine;
-    const parsedStart = parseFlexibleLineNumber(rawStart);
-    if (parsedStart !== undefined) args.startLine = parsedStart;
-    else delete args.startLine;
-
-    const rawEnd = args.endLine ?? args.end ?? args.end_line ?? args.toLine;
-    const parsedEnd = parseFlexibleLineNumber(rawEnd);
-    if (parsedEnd !== undefined) args.endLine = parsedEnd;
-    else delete args.endLine;
-  }
-  if (toolName === 'run_command' && args.command === undefined && args.cmd !== undefined) {
-    args.command = args.cmd;
-  }
-  if (toolName === 'create_file' && args.content === undefined) {
-    const alias = args.code ?? args.text ?? args.body ?? args.source;
-    if (alias !== undefined) args.content = alias;
-  }
-  if (toolName === 'patch_file' || toolName === 'patch_hashline') {
-    if (args.oldText === undefined) {
-      const alias = args.old_text ?? args.old ?? args.search ?? args.find ?? args.before;
-      if (alias !== undefined) args.oldText = alias;
-    }
-    if (args.newText === undefined) {
-      const alias = args.new_text ?? args.new ?? args.replace ?? args.replacement ?? args.after;
-      if (alias !== undefined) args.newText = alias;
-    }
-    if (typeof args.edits === 'string') {
-      try {
-        const parsed = JSON.parse(repairJsonString(args.edits));
-        if (Array.isArray(parsed)) args.edits = parsed;
-        else if (parsed && typeof parsed === 'object') args.edits = [parsed];
-      } catch {
-        // Leave unparseable string to fail cleanly in runPatchFile
-      }
-    } else if (args.edits && typeof args.edits === 'object' && !Array.isArray(args.edits)) {
-      args.edits = [args.edits];
-    } else if (args.edits === undefined) {
-      const hasTopAnchor =
-        args.startAnchor ??
-        args.start_anchor ??
-        args.startLine ??
-        args.start_line ??
-        args.anchor ??
-        args.line ??
-        args.start ??
-        args.range;
-      if (hasTopAnchor !== undefined) {
-        args.edits = [
-          {
-            op: args.op ?? args.operation ?? 'replace_range',
-            startAnchor: hasTopAnchor,
-            ...(args.endAnchor ?? args.end_anchor ?? args.endLine ?? args.end_line ?? args.end
-              ? {
-                  endAnchor:
-                    args.endAnchor ?? args.end_anchor ?? args.endLine ?? args.end_line ?? args.end,
-                }
-              : {}),
-            ...(args.content ?? args.newContent ?? args.text ?? args.code ?? args.newText
-              ? {
-                  content:
-                    args.content ?? args.newContent ?? args.text ?? args.code ?? args.newText,
-                }
-              : {}),
-          },
-        ];
-      }
-    }
-  }
-  return args;
-}
-
-function buildHeuristicThreadTitle(prompt: string): string {
-  const cleaned = prompt
-    .replace(/\[[^\]]+\]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return 'New thread';
-  const words = cleaned.split(' ').slice(0, 6).join(' ');
-  return words.length > 48 ? `${words.slice(0, 45)}...` : words;
-}
-
 export class AgentOrchestrator {
   private readonly indexer: RepoIndexer;
+  private readonly diagnostics = new DiagnosticDaemon();
+  private readonly subagents: SubagentManager;
+  private readonly swarm: SwarmManager;
   private zoneACacheByThread = new Map<string, ZoneACache>();
   private activeControllers = new Map<string, AbortController>();
   private steeringQueues = new Map<string, string[]>();
@@ -390,6 +177,7 @@ export class AgentOrchestrator {
   >();
   private modelInfoCache = new Map<string, OllamaModelInfo>();
   private listeners = new Set<(event: AgentStreamEvent) => void>();
+  private readonly router: InferenceRouter;
 
   constructor(
     private readonly store: SmolCodeStore,
@@ -398,8 +186,12 @@ export class AgentOrchestrator {
     private readonly scheduler: VramScheduler,
     private readonly treeSitter: TreeSitterService,
     private readonly mcp?: McpManager,
+    router?: InferenceRouter,
   ) {
+    this.router = router ?? new InferenceRouter(ollama, store, new SecretsManager());
     this.indexer = new RepoIndexer(treeSitter, store);
+    this.subagents = new SubagentManager(store, this.router, scheduler, this.indexer);
+    this.swarm = new SwarmManager(store, this.router, scheduler, this.indexer, treeSitter);
     this.scheduler.onQueueChange((state) => {
       this.emit({ type: 'queue_updated', ...state });
     });
@@ -412,6 +204,7 @@ export class AgentOrchestrator {
 
   dispose(): void {
     this.indexer.closeAllWatchers();
+    this.diagnostics.disposeAll();
   }
 
   private emit(event: AgentStreamEvent): void {
@@ -425,29 +218,35 @@ export class AgentOrchestrator {
     this.emit({ type: 'thread_status', threadId, status });
   }
 
-  async refreshModelCatalog(): Promise<OllamaModelInfo[]> {
-    const models = await this.ollama.listModels();
-    this.modelInfoCache.clear();
-    for (const m of models) {
-      this.modelInfoCache.set(m.name, m);
+  async refreshModelCatalog(provider?: InferenceProvider): Promise<OllamaModelInfo[]> {
+    const res = await this.fetchProviderModels(provider);
+    if (res.error && res.models.length === 0) {
+      throw new Error(res.error);
     }
-    return models;
+    return res.models;
   }
 
-  private async getModelInfo(modelName: string): Promise<OllamaModelInfo | undefined> {
-    if (this.modelInfoCache.has(modelName)) {
-      return this.modelInfoCache.get(modelName);
+  async fetchProviderModels(provider?: InferenceProvider): Promise<ProviderModelCatalogResult> {
+    const res = await this.router.listModels(provider);
+    this.modelInfoCache.clear();
+    for (const m of res.models) {
+      this.modelInfoCache.set(`${res.provider}:${m.name}`, m);
     }
-    const caps = await this.ollama.inspectModel(modelName);
-    const info: OllamaModelInfo = {
-      name: modelName,
-      sizeBytes: 0,
-      parameterSize: 'unknown',
-      quantizationLevel: 'unknown',
-      capabilities: caps.capabilities,
-      contextLength: caps.contextLength,
-    };
-    this.modelInfoCache.set(modelName, info);
+    return res;
+  }
+
+  private async getModelInfo(
+    modelName: string,
+    provider?: InferenceProvider,
+  ): Promise<OllamaModelInfo | undefined> {
+    const resolvedProvider =
+      provider ?? this.store.getSettings().inferenceProvider ?? 'local';
+    const key = `${resolvedProvider}:${modelName}`;
+    if (this.modelInfoCache.has(key)) {
+      return this.modelInfoCache.get(key);
+    }
+    const info = await this.router.inspectModel(resolvedProvider, modelName);
+    this.modelInfoCache.set(key, info);
     return info;
   }
 
@@ -505,6 +304,38 @@ export class AgentOrchestrator {
       this.pendingQuestions.delete(promptId);
       pending.resolve({ answers, answersByQuestion });
     }
+  }
+
+  async getSwarmWorktreeDiff(turnId: string, workerId: string) {
+    return this.swarm.getWorktreeDiff(turnId, workerId);
+  }
+
+  async mergeSwarmWorktree(threadId: string, turnId: string, workerId: string) {
+    const res = await this.swarm.mergeWorktree(turnId, workerId);
+    if (res.ok) {
+      this.zoneACacheByThread.delete(threadId);
+    }
+    return res;
+  }
+
+  async discardSwarmWorktree(turnId: string, workerId: string) {
+    return this.swarm.discardWorktree(turnId, workerId);
+  }
+
+  async killSwarmWorker(turnId: string, workerId: string) {
+    const ok = await this.swarm.killWorker(turnId, workerId);
+    return { ok };
+  }
+
+  postSwarmMessage(input: { threadId: string; turnId: string; to: string; content: string }) {
+    const res = this.swarm.postMessage({
+      turnId: input.turnId,
+      from: 'user',
+      to: input.to || '@all',
+      kind: 'user',
+      content: input.content,
+    });
+    return { ok: res.ok };
   }
 
   invalidateAfterRestore(
@@ -582,7 +413,10 @@ export class AgentOrchestrator {
 
     try {
       const settings = this.store.getSettings();
-      const fastInfo = thread.fastModel ? await this.getModelInfo(thread.fastModel) : undefined;
+      const activeProvider = settings.inferenceProvider ?? 'local';
+      const fastInfo = thread.fastModel
+        ? await this.getModelInfo(thread.fastModel, activeProvider)
+        : undefined;
       const opts = this.scheduler.resolveRoleOptions({
         role: 'fast',
         fastModel: thread.fastModel || thread.mainModel,
@@ -592,20 +426,24 @@ export class AgentOrchestrator {
         modelInfo: fastInfo,
       });
       if (opts.model) {
-        const resp = await this.ollama.chatStream({
-          model: opts.model,
-          think: false,
-          keep_alive: opts.keepAlive,
-          options: opts.options,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Summarize this coding session into a concise working-memory handoff (key goals, modified files, decisions, remaining work). Max 200 words.',
-            },
-            { role: 'user', content: transcript },
-          ],
-        });
+        const resp = await this.router.chatStream(
+          activeProvider,
+          {
+            model: opts.model,
+            think: false,
+            keep_alive: opts.keepAlive,
+            options: opts.options,
+            messages: [
+              {
+                role: 'system',
+                content:
+                  'Summarize this coding session into a concise working-memory handoff (key goals, modified files, decisions, remaining work). Max 200 words.',
+              },
+              { role: 'user', content: transcript },
+            ],
+          },
+          thread.effort,
+        );
         if (resp.content.trim()) {
           summaryText = `**Compacted Thread Context**\n\n${resp.content.trim()}`;
         }
@@ -640,7 +478,13 @@ export class AgentOrchestrator {
   private async ensureFileWriteAllowed(params: {
     thread: ThreadRecord;
     workdir: string;
-    toolName: 'patch_file' | 'patch_hashline' | 'create_file' | 'delete_file' | 'move_file';
+    toolName:
+      | 'patch_file'
+      | 'patch_hashline'
+      | 'create_file'
+      | 'delete_file'
+      | 'move_file'
+      | 'copy_file';
     targetPaths: string[];
   }): Promise<
     | { allowed: true; allowOutsideRoot: boolean }
@@ -676,7 +520,9 @@ export class AgentOrchestrator {
             ? 'Delete file'
             : params.toolName === 'move_file'
               ? 'Move file'
-              : 'Modify file';
+              : params.toolName === 'copy_file'
+                ? 'Copy file'
+                : 'Modify file';
       const decision = await this.requestUserApproval({
         threadId: params.thread.id,
         kind: 'write_outside_root',
@@ -748,6 +594,31 @@ export class AgentOrchestrator {
 
     const workdir = project.rootPath;
 
+    // If the user explicitly replies "proceed" / "implement" while still in Plan Mode
+    // after a plan or interview turn, promote the plan & switch cleanly to Build Mode.
+    let effectiveThread = thread;
+    if (effectiveThread.interactionMode === 'plan' && isProceedApprovalPrompt(params.content)) {
+      const priorTurns = this.store.listTurns(thread.id);
+      const proposed = this.findLatestProposedPlan(thread.id);
+      const hadSubstantiveAssistant = priorTurns.some(
+        (t) => t.role === 'assistant' && (t.plan || t.content.trim().length > 40),
+      );
+      if (proposed || hadSubstantiveAssistant) {
+        if (proposed) {
+          const approvedPlan: StructuredPlan = { ...proposed.plan, approved: true };
+          this.store.updateTurn(proposed.turnId, { plan: approvedPlan });
+          this.emit({
+            type: 'plan_updated',
+            threadId: thread.id,
+            turnId: proposed.turnId,
+            plan: approvedPlan,
+          });
+        }
+        effectiveThread = this.store.updateThread(thread.id, { interactionMode: 'build' });
+        this.emit({ type: 'thread_updated', thread: effectiveThread });
+      }
+    }
+
     const userTurn: TurnRecord = {
       id: randomUUID(),
       threadId: thread.id,
@@ -769,26 +640,29 @@ export class AgentOrchestrator {
       content: '',
       thinking: '',
       toolCalls: [],
-      createdAt: Date.now(),
+      createdAt: Math.max(Date.now(), userTurn.createdAt + 1),
     };
     this.store.insertTurn(assistantTurn);
     this.emit({ type: 'turn_created', threadId: thread.id, turn: assistantTurn });
 
-    this.setThreadStatus(thread.id, 'queued');
+    this.setThreadStatus(effectiveThread.id, 'queued');
+    const mainRoute = this.router.resolveRouteForRole('main', effectiveThread);
 
     await this.scheduler.enqueueTurn(
-      thread.id,
+      effectiveThread.id,
       params.priority ?? 0,
       async () => {
         await this.executeFourStageTurn({
-          thread: this.store.getThread(thread.id) ?? thread,
+          thread: this.store.getThread(effectiveThread.id) ?? effectiveThread,
           projectRoot: project.rootPath,
           workdir,
           userPrompt: params.content,
           chips: params.chips ?? [],
+          userTurnId: userTurn.id,
           assistantTurn,
         });
       },
+      mainRoute.laneKey,
     );
   }
 
@@ -798,6 +672,7 @@ export class AgentOrchestrator {
     workdir: string;
     userPrompt: string;
     chips: ComposerChip[];
+    userTurnId: string;
     assistantTurn: TurnRecord;
   }): Promise<void> {
     const { thread, workdir, assistantTurn } = params;
@@ -824,6 +699,11 @@ export class AgentOrchestrator {
     let totalPromptEvalMs = 0;
     let totalEvalTokens = 0;
     let totalEvalMs = 0;
+    let totalCachedInputTokens = 0;
+    let totalCacheWriteTokens = 0;
+    let totalUncachedInputTokens = 0;
+    let totalEstimatedCostUsd = 0;
+    let cacheSource: ProviderCacheStats['cacheSource'] = 'kv-slot-estimated';
     let scoutMs = 0;
     let verifyMs = 0;
 
@@ -836,6 +716,56 @@ export class AgentOrchestrator {
       // STAGE 1: Deterministic Prefetch & AST Repo Map (0 LLM tokens)
       // ================================================================
       const tPrefetch = Date.now();
+      const mainRoute = this.router.resolveRouteForRole('main', thread);
+      const scoutRoute = this.router.resolveRouteForRole('scout', thread);
+      const activeProvider: InferenceProvider = mainRoute.provider;
+      const scoutProvider: InferenceProvider = scoutRoute.provider;
+      const requestedToolSystem: ToolSystemMode = settings.toolSystem ?? 'auto';
+      const isCloudProvider = mainRoute.isCloud;
+
+      let resolvedMainModel = mainRoute.model || thread.mainModel;
+      let resolvedFastModel = scoutRoute.model || thread.fastModel;
+      if (isCloudProvider) {
+        const providerDefault = settings.defaultModelByProvider?.[activeProvider] ?? '';
+        let catalog: OllamaModelInfo[] = [];
+        try {
+          catalog = await this.refreshModelCatalog(activeProvider);
+        } catch {
+          // Keep existing model string if transient catalog fetch fails
+        }
+        const inCatalog =
+          catalog.length === 0 || catalog.some((m) => m.name === resolvedMainModel);
+        if (!resolvedMainModel || !inCatalog) {
+          resolvedMainModel =
+            (providerDefault &&
+            (catalog.length === 0 || catalog.some((m) => m.name === providerDefault))
+              ? providerDefault
+              : '') ||
+            catalog[0]?.name ||
+            resolvedMainModel ||
+            providerDefault ||
+            settings.defaultMainModel;
+        }
+        if (!settings.hybridRouting?.enabled) {
+          resolvedFastModel = resolvedMainModel;
+        }
+      } else if (!resolvedMainModel || !resolvedFastModel) {
+        try {
+          const catalog = await this.refreshModelCatalog(activeProvider);
+          const fallbackModel = catalog[0]?.name ?? '';
+          resolvedMainModel = resolvedMainModel || settings.defaultMainModel || fallbackModel;
+          resolvedFastModel = resolvedFastModel || settings.defaultFastModel || resolvedMainModel;
+        } catch {
+          resolvedMainModel = resolvedMainModel || settings.defaultMainModel;
+          resolvedFastModel = resolvedFastModel || settings.defaultFastModel || resolvedMainModel;
+        }
+      }
+
+      // Overlap Ollama weight/KV pre-warming with Stage 1 repo indexing
+      if (activeProvider === 'local' && resolvedMainModel) {
+        void this.ollama.warmupModel(resolvedMainModel, profile.numCtx);
+      }
+
       const index = await this.indexer.buildIndex(thread.projectId, workdir);
 
       const seedFiles = new Set<string>(
@@ -848,30 +778,40 @@ export class AgentOrchestrator {
       const mcpServers = this.store.listMcpServers().filter((s) => s.enabled);
       const mcpHash = mcpServers.map((s) => `${s.id}:${s.tools?.length ?? 0}`).join('|');
 
-      let resolvedMainModel = thread.mainModel;
-      let resolvedFastModel = thread.fastModel;
-      if (!resolvedMainModel || !resolvedFastModel) {
-        try {
-          const catalog = await this.refreshModelCatalog();
-          const fallbackModel = catalog[0]?.name ?? '';
-          resolvedMainModel = resolvedMainModel || settings.defaultMainModel || fallbackModel;
-          resolvedFastModel = resolvedFastModel || settings.defaultFastModel || resolvedMainModel;
-        } catch {
-          resolvedMainModel = resolvedMainModel || settings.defaultMainModel;
-          resolvedFastModel = resolvedFastModel || settings.defaultFastModel || resolvedMainModel;
-        }
-      }
-
-      const fastModelInfo = resolvedFastModel ? await this.getModelInfo(resolvedFastModel) : undefined;
-      const mainModelInfo = resolvedMainModel ? await this.getModelInfo(resolvedMainModel) : undefined;
+      const fastModelInfo = resolvedFastModel
+        ? await this.getModelInfo(resolvedFastModel, scoutProvider)
+        : undefined;
+      const mainModelInfo = resolvedMainModel
+        ? await this.getModelInfo(resolvedMainModel, activeProvider)
+        : undefined;
       const toolsCapable = mainModelInfo?.capabilities.tools !== false;
+      const { toolSystem, compactTier } = resolveEffectiveToolSystem({
+        requestedMode: requestedToolSystem,
+        modelName: resolvedMainModel,
+        provider: activeProvider,
+        modelInfo: mainModelInfo,
+        toolsCapable,
+      });
+      const hasSwarmSkill =
+        params.chips.some(
+          (c) =>
+            c.kind === 'skill' &&
+            (c.skillName ?? c.label).replace(/^\/+/, '').toLowerCase() === 'swarm',
+        ) || /(?:^|\s)\/swarm\b/i.test(params.userPrompt);
+      const enableSubagents =
+        hasSwarmSkill ||
+        thread.effort === 'high' ||
+        thread.effort === 'xhigh' ||
+        /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
+          params.userPrompt,
+        );
       const webLookupEnabled = settings.webLookupEnabled !== false;
       const activePlanEntry =
         thread.interactionMode === 'build' ? this.findLatestApprovedPlan(thread.id) : null;
       const hasActivePlan = Boolean(activePlanEntry);
       const structureVersion = this.indexer.getStructureVersion(workdir);
       const availableSkills = discoverSkills(params.projectRoot);
-      const skillCatalog = formatSkillCatalogForPrompt(availableSkills, 1600);
+      const skillCatalog = formatSkillCatalogForPrompt(availableSkills, compactTier ? 900 : 1600);
       const skillsHash = createHash('sha1').update(skillCatalog).digest('hex').slice(0, 12);
       const agentsPrompt = loadWorkspaceAgentsPrompt(params.projectRoot);
       const agentsHash = createHash('sha1').update(agentsPrompt).digest('hex').slice(0, 12);
@@ -886,6 +826,9 @@ export class AgentOrchestrator {
         userPrompt: params.userPrompt,
         hasSkillChips,
         hasImageGenSkill,
+        toolSystem,
+        compactTier,
+        enableSubagents,
       });
       const toolsHash = createHash('sha1')
         .update(JSON.stringify(threadTools))
@@ -893,12 +836,15 @@ export class AgentOrchestrator {
         .slice(0, 12);
 
       // Build or reuse KV-Cache-Locked Zone A prefix (refreshed incrementally across turns
-      // only when repo structure, mode, model, AGENTS.md, skills, or toolset change).
+      // only when repo structure, mode, model, provider, tool system, AGENTS.md, skills, or toolset change).
       // Repo skeleton in Zone A stays unseeded so Turn 1..N share the exact same prefix.
       let zoneA = this.zoneACacheByThread.get(thread.id);
       let kvPrefixReused = false;
       if (
         !zoneA ||
+        zoneA.inferenceProvider !== activeProvider ||
+        zoneA.toolSystem !== toolSystem ||
+        zoneA.compactTier !== compactTier ||
         zoneA.interactionMode !== thread.interactionMode ||
         zoneA.effort !== thread.effort ||
         zoneA.mainModel !== resolvedMainModel ||
@@ -909,13 +855,23 @@ export class AgentOrchestrator {
         zoneA.skillsHash !== skillsHash ||
         zoneA.webLookupEnabled !== webLookupEnabled ||
         zoneA.toolsCapable !== toolsCapable ||
-        zoneA.hasActivePlan !== hasActivePlan
+        zoneA.hasActivePlan !== hasActivePlan ||
+        zoneA.enableSubagents !== enableSubagents
       ) {
-        const skeleton = buildAstRepoSkeleton(index, [], 4600);
+        const skeleton = buildAstRepoSkeleton(index, [], compactTier ? 3000 : 4600);
         tokensSavedByAst += skeleton.estimatedTokensSaved;
         const nonToolFallbackGuide = toolsCapable
           ? undefined
           : buildNonToolFallbackGuide(threadTools);
+        const codemodeGuide =
+          toolSystem === 'codemode'
+            ? buildCodemodeSdkPromptGuide({
+                interactionMode: thread.interactionMode,
+                mcpServers,
+                webLookupEnabled,
+                hasActivePlan,
+              })
+            : undefined;
         const built = buildImmutableZoneAPrefix({
           agentsPrompt,
           repoSkeleton: skeleton.skeleton,
@@ -924,9 +880,15 @@ export class AgentOrchestrator {
           effort: thread.effort,
           nonToolFallbackGuide,
           skillCatalog,
+          toolSystem,
+          codemodeGuide,
+          compactTier,
         });
         zoneA = {
           ...built,
+          inferenceProvider: activeProvider,
+          toolSystem,
+          compactTier,
           interactionMode: thread.interactionMode,
           effort: thread.effort,
           mainModel: resolvedMainModel,
@@ -938,6 +900,7 @@ export class AgentOrchestrator {
           webLookupEnabled,
           toolsCapable,
           hasActivePlan,
+          enableSubagents,
         };
         this.zoneACacheByThread.set(thread.id, zoneA);
       } else {
@@ -1183,14 +1146,37 @@ export class AgentOrchestrator {
           }
         }
       }
+
+      // Stage 1.6: 1-hop dependency/caller neighborhood expansion (0 LLM tokens)
+      if (prefetchedChars < 4200 && prefetchedFiles.size > 0) {
+        const primaryFile = [...prefetchedFiles][0];
+        const neighbors = getSymbolNeighborhood(index, primaryFile, undefined, this.indexer, 2);
+        for (const nb of neighbors) {
+          if (prefetchedFiles.has(nb.filePath) || prefetchedChars >= 5200) continue;
+          try {
+            const res = nb.symbolName
+              ? runReadSymbol(index, this.indexer, nb.filePath, nb.symbolName)
+              : runReadRange(workdir, nb.filePath, nb.startLine ?? 1, nb.endLine ?? 50);
+            if (prefetchedChars + res.output.length <= 5600) {
+              prefetchedSlices.push(`[Neighbor (${nb.reason})]\n${res.output}`);
+              prefetchedChars += res.output.length;
+              tokensSavedByAst += res.tokensSavedApprox;
+              prefetchedFiles.add(nb.filePath);
+            }
+          } catch {
+            // Ignore transient neighbor read errors
+          }
+        }
+      }
       const prefetchMs = Date.now() - tPrefetch;
 
       // ================================================================
-      // STAGE 2: Fast Scout Burst (only when distinct fast model is used and local retrieval < 2 slices)
+      // STAGE 2: Fast Scout Burst (distinct fast model or hybrid scout route)
       // ================================================================
       const useDistinctFastModel =
         Boolean(resolvedFastModel) &&
         (resolvedFastModel !== resolvedMainModel ||
+          scoutProvider !== activeProvider ||
           settings.vramScheduleMode === 'strict-role-split');
       if (
         profile.runFastScout &&
@@ -1205,7 +1191,7 @@ export class AgentOrchestrator {
         const scoutLog: ToolCallLog = {
           id: scoutToolId,
           toolName: 'fast_scout',
-          summary: `Scouting symbols with ${thread.fastModel}`,
+          summary: `Scouting symbols with ${resolvedFastModel}`,
           argsPreview: params.userPrompt.slice(0, 80),
           status: 'running',
         };
@@ -1229,25 +1215,30 @@ export class AgentOrchestrator {
           const skeletonOnly = buildAstRepoSkeleton(index, [...seedFiles], 3600);
           tokensSavedByAst += skeletonOnly.estimatedTokensSaved;
 
-          const scoutResp = await this.ollama.chatStream({
-            model: fastOpts.model,
-            think: fastOpts.think,
-            keep_alive: fastOpts.keepAlive,
-            options: fastOpts.options,
-            format: FAST_SCOUT_SCHEMA,
-            signal: ac.signal,
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'Select up to 4 most relevant file/symbol slices and up to 2 short search queries for the task. Respond strictly in JSON.',
-              },
-              {
-                role: 'user',
-                content: `Task: ${params.userPrompt}\n\nRepo Skeleton:\n${skeletonOnly.skeleton}`,
-              },
-            ],
-          });
+          const scoutResp = await this.router.chatStream(
+            scoutProvider,
+            {
+              model: fastOpts.model,
+              think: fastOpts.think,
+              keep_alive: fastOpts.keepAlive,
+              slotId: 1,
+              options: fastOpts.options,
+              format: FAST_SCOUT_SCHEMA,
+              signal: ac.signal,
+              messages: [
+                {
+                  role: 'system',
+                  content:
+                    'Select up to 4 most relevant file/symbol slices and up to 2 short search queries for the task. Respond strictly in JSON.',
+                },
+                {
+                  role: 'user',
+                  content: `Task: ${params.userPrompt}\n\nRepo Skeleton:\n${skeletonOnly.skeleton}`,
+                },
+              ],
+            },
+            thread.effort,
+          );
 
           totalPromptEvalTokens += scoutResp.promptEvalCount;
           totalPromptEvalMs += scoutResp.promptEvalDurationMs;
@@ -1338,6 +1329,13 @@ export class AgentOrchestrator {
       // STAGE 3: Main Thinker Execution & Self-Verify Loop
       // ================================================================
       this.setThreadStatus(thread.id, 'thinking');
+      const vramStatus = isLocalProvider(activeProvider)
+        ? await this.scheduler.probeVram()
+        : undefined;
+      const estimatedSeedTokens =
+        zoneA.prefixTokens +
+        estimateTokens(params.userPrompt) +
+        estimateTokens(prefetchedSlices.join('\n\n'));
       const mainOpts = this.scheduler.resolveRoleOptions({
         role: 'main',
         fastModel: resolvedFastModel,
@@ -1345,19 +1343,32 @@ export class AgentOrchestrator {
         effort: thread.effort,
         settings,
         modelInfo: mainModelInfo,
+        requiredTokens: estimatedSeedTokens + 1500,
+        zoneATokens: zoneA.prefixTokens,
+        vramStatus,
       });
 
-      // Include structured multi-turn memory inside prompt seed if multi-turn
-      const priorTurns = this.store
-        .listTurns(thread.id)
-        .filter((t) => t.id !== assistantTurn.id && t.createdAt < assistantTurn.createdAt);
-      const memoryTokenBudget = Math.min(1800, Math.floor(mainOpts.options.num_ctx * 0.2));
-      const priorContextNote =
-        priorTurns.length > 1
-          ? buildStructuredTurnMemory(priorTurns.slice(0, -1), memoryTokenBudget)
-          : '';
+      // Append-only cross-turn history preserves byte-for-byte KV prefix across Turn 1..N
+      // Order by insertion position before assistantTurn (never createdAt < comparison or .slice(0,-1),
+      // which could drop the most recent assistant/plan turn on same-millisecond timestamps).
+      const allTurns = this.store.listTurns(thread.id);
+      const currentIdx = allTurns.findIndex((t) => t.id === assistantTurn.id);
+      const priorTurns = (currentIdx >= 0 ? allTurns.slice(0, currentIdx) : allTurns).filter(
+        (t) => t.id !== assistantTurn.id && t.id !== params.userTurnId,
+      );
+      const memoryMaxCap = isCloudProvider
+        ? Math.min(48_000, Math.floor(mainOpts.options.num_ctx * 0.3))
+        : Math.min(4800, Math.floor(mainOpts.options.num_ctx * 0.24));
+      const memoryTokenBudget = Math.max(
+        1200,
+        Math.min(memoryMaxCap, Math.floor(mainOpts.options.num_ctx * 0.25)),
+      );
+      const priorMessages =
+        priorTurns.length > 0
+          ? buildAppendOnlyPriorMessages(priorTurns, memoryTokenBudget)
+          : [];
 
-      // If an approved plan exists in Build mode, activate its first pending step and expose step IDs
+      // If an approved plan exists in Build mode (or a draft plan exists in Plan mode), keep it anchored
       let activePlanNote = '';
       if (activePlanEntry) {
         const currentPlan = activePlanEntry.plan;
@@ -1371,6 +1382,18 @@ export class AgentOrchestrator {
           `Active Approved Plan "${refreshedPlan.title}":`,
           ...refreshedPlan.steps.map((s) => `- [${s.status}] ${s.id}: ${s.title}`),
         ].join('\n');
+      } else if (thread.interactionMode === 'plan') {
+        const draftPlanEntry = this.findLatestProposedPlan(thread.id);
+        if (draftPlanEntry) {
+          const dp = draftPlanEntry.plan;
+          activePlanNote = [
+            `Current Draft Plan "${dp.title}" (continue refining or finalize with propose_plan):`,
+            dp.summary ? `Summary: ${dp.summary}` : '',
+            ...dp.steps.map((s) => `- [${s.status}] ${s.id}: ${s.title}`),
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
       }
 
       const images = params.chips
@@ -1378,9 +1401,8 @@ export class AgentOrchestrator {
         .map((c) => c.dataBase64 as string);
 
       const promptSections = [
-        priorContextNote ? `Previous thread memory:\n${priorContextNote}` : '',
         activePlanNote ? `${activePlanNote}` : '',
-        priorContextNote || activePlanNote
+        activePlanNote
           ? `Current request:\n${params.userPrompt}`
           : params.userPrompt,
       ].filter(Boolean);
@@ -1396,9 +1418,24 @@ export class AgentOrchestrator {
       let activeContextTokens = 0;
       let lastVerifiedEpoch = -1;
       let consecutiveThinkExhaustions = 0;
+      let planProposedInTurn = false;
+      let questionAskedInTurn = false;
+      let planEnforcementNudges = 0;
+      let emptyResponseNudges = 0;
       let turnThinkOverride: boolean | undefined;
       let anyColdReload = false;
       let stepCount = 0;
+
+      let activePriorMessages = priorMessages;
+      let activePrefetchedContext = prefetchedSlices.join('\n\n');
+      let currentNumCtx = mainOpts.options.num_ctx;
+      const maxModelCtx = mainModelInfo?.contextLength ?? (isCloudProvider ? 131_072 : 32_768);
+      const isContextOverflowError = (err: unknown): boolean => {
+        const msg = err instanceof Error ? err.message : String(err);
+        return /context.*(length|window|limit|exceed|full)|too many tokens|prompt is too long|exceeds.*n_ctx|n_ctx|kv.?cache|max_tokens.*exceed/i.test(
+          msg,
+        );
+      };
 
       const tThink = Date.now();
 
@@ -1409,18 +1446,63 @@ export class AgentOrchestrator {
         const steered = this.steeringQueues.get(thread.id);
         const steeringNotes = steered && steered.length > 0 ? [...steered] : undefined;
 
-        const packed = packThreeZoneContext({
+        let packed = packThreeZoneContext({
           immutableSystemPrompt: zoneA.systemPrompt,
           prefixHash: zoneA.prefixHash,
           prefixTokens: zoneA.prefixTokens,
+          toolDefs: threadTools,
+          reserveOutputTokens: mainOpts.options.num_predict ?? 2048,
+          priorMessages: activePriorMessages,
           userPrompt: formattedUserPrompt,
-          prefetchedContext: prefetchedSlices.join('\n\n'),
+          prefetchedContext: activePrefetchedContext,
           images: mainModelInfo?.capabilities.vision ? images : undefined,
           ledger,
           steps,
-          numCtx: mainOpts.options.num_ctx,
+          numCtx: currentNumCtx,
           steeringNotes,
         });
+
+        // Dynamically scale local num_ctx upward when steps approach current bucket and model/VRAM supports it
+        const neededWithHeadroom =
+          packed.activeContextTokens + Math.min(profile.numPredict, 2048);
+        if (
+          !isCloudProvider &&
+          settings.adaptiveNumCtx !== false &&
+          neededWithHeadroom > currentNumCtx &&
+          currentNumCtx < maxModelCtx
+        ) {
+          const grownOpts = this.scheduler.resolveRoleOptions({
+            role: 'main',
+            fastModel: resolvedFastModel,
+            mainModel: resolvedMainModel,
+            effort: thread.effort,
+            settings,
+            modelInfo: mainModelInfo,
+            requiredTokens: packed.activeContextTokens + 1024,
+            zoneATokens: zoneA.prefixTokens,
+            vramStatus,
+          });
+          if (grownOpts.options.num_ctx > currentNumCtx) {
+            currentNumCtx = grownOpts.options.num_ctx;
+            mainOpts.options.num_ctx = currentNumCtx;
+            mainOpts.adaptiveNumCtx = currentNumCtx;
+            packed = packThreeZoneContext({
+              immutableSystemPrompt: zoneA.systemPrompt,
+              prefixHash: zoneA.prefixHash,
+              prefixTokens: zoneA.prefixTokens,
+              toolDefs: threadTools,
+              reserveOutputTokens: mainOpts.options.num_predict ?? 2048,
+              priorMessages: activePriorMessages,
+              userPrompt: formattedUserPrompt,
+              prefetchedContext: activePrefetchedContext,
+              images: mainModelInfo?.capabilities.vision ? images : undefined,
+              ledger,
+              steps,
+              numCtx: currentNumCtx,
+              steeringNotes,
+            });
+          }
+        }
 
         loopGuard.invalidateFoldedReads(packed.foldedReadCalls);
         readCache.markFolded(packed.foldedReadCalls);
@@ -1468,41 +1550,113 @@ export class AgentOrchestrator {
 
         // Keep think flag consistent across all steps unless thinking exhausted twice.
         const effectiveThink = turnThinkOverride ?? mainOpts.think;
-        const stepSignal = AbortSignal.any([ac.signal, AbortSignal.timeout(profile.stepTimeoutMs)]);
-        const resp = await this.ollama.chatStream({
-          model: mainOpts.model || resolvedMainModel,
-          think: effectiveThink,
-          keep_alive: mainOpts.keepAlive,
-          options: mainOpts.options,
-          ...(toolsCapable ? { tools: threadTools } : {}),
-          messages: packed.messages as OllamaChatMessage[],
-          signal: stepSignal,
-          onThinkingDelta: (delta) => {
-            stepThinking += delta;
-            fullThinking += delta;
-            this.emit({
-              type: 'thinking_delta',
-              threadId: thread.id,
-              turnId: assistantTurn.id,
-              delta,
-            });
-          },
-          onContentDelta: (delta) => {
-            mainTagFilter.push(delta);
-          },
-        });
-        mainTagFilter.flush();
+        const stepSignal = isCloudProvider
+          ? ac.signal
+          : AbortSignal.any([ac.signal, AbortSignal.timeout(profile.stepTimeoutMs)]);
+        const emitRawContent = (delta: string) => {
+          this.emit({
+            type: 'content_delta',
+            threadId: thread.id,
+            turnId: assistantTurn.id,
+            delta,
+          });
+        };
+        const invokeChatStream = async (
+          messagesToSend: OllamaChatMessage[],
+          optionsOverride?: typeof mainOpts.options,
+        ) =>
+          this.router.chatStream(
+            activeProvider,
+            {
+              model: mainOpts.model || resolvedMainModel,
+              think: effectiveThink,
+              keep_alive: mainOpts.keepAlive,
+              slotId: 0,
+              promptCacheKey: thread.id,
+              options: optionsOverride ?? mainOpts.options,
+              ...(toolsCapable ? { tools: threadTools } : {}),
+              messages: messagesToSend,
+              signal: stepSignal,
+              onThinkingDelta: (delta) => {
+                stepThinking += delta;
+                fullThinking += delta;
+                this.emit({
+                  type: 'thinking_delta',
+                  threadId: thread.id,
+                  turnId: assistantTurn.id,
+                  delta,
+                });
+              },
+              onContentDelta: (delta) => {
+                if (toolSystem === 'codemode') {
+                  emitRawContent(delta);
+                } else {
+                  mainTagFilter.push(delta);
+                }
+              },
+            },
+            thread.effort,
+          );
+
+        let resp: Awaited<ReturnType<InferenceRouter['chatStream']>>;
+        try {
+          resp = await invokeChatStream(packed.messages as OllamaChatMessage[]);
+        } catch (streamErr) {
+          if (ac.signal.aborted || !isContextOverflowError(streamErr)) {
+            throw streamErr;
+          }
+          // Automatic local/cloud context-overflow recovery: drop prior turns & prefetch, compact harder, retry
+          activePriorMessages = activePriorMessages.slice(-1);
+          activePrefetchedContext = '';
+          const tighterBudget = Math.max(3072, Math.floor(currentNumCtx * 0.68));
+          const emergencyPacked = packThreeZoneContext({
+            immutableSystemPrompt: zoneA.systemPrompt,
+            prefixHash: zoneA.prefixHash,
+            prefixTokens: zoneA.prefixTokens,
+            toolDefs: threadTools,
+            reserveOutputTokens: 1536,
+            priorMessages: activePriorMessages,
+            userPrompt: formattedUserPrompt,
+            prefetchedContext: '',
+            images: mainModelInfo?.capabilities.vision ? images : undefined,
+            ledger,
+            steps,
+            numCtx: tighterBudget,
+            steeringNotes,
+          });
+          packed = emergencyPacked;
+          stepThinking = '';
+          resp = await invokeChatStream(emergencyPacked.messages as OllamaChatMessage[], {
+            ...mainOpts.options,
+            num_predict: Math.min(mainOpts.options.num_predict ?? 2048, 1536),
+          });
+        }
+        if (toolSystem !== 'codemode') {
+          mainTagFilter.flush();
+        }
 
         totalPromptEvalTokens += resp.promptEvalCount;
         totalPromptEvalMs += resp.promptEvalDurationMs;
         totalEvalTokens += resp.evalCount;
         totalEvalMs += resp.evalDurationMs;
+        if (resp.cacheStats) {
+          totalCachedInputTokens += resp.cacheStats.cachedInputTokens;
+          totalCacheWriteTokens += resp.cacheStats.cacheWriteTokens;
+          totalUncachedInputTokens += resp.cacheStats.uncachedInputTokens;
+          totalEstimatedCostUsd += resp.cacheStats.estimatedCostUsd;
+          if (resp.cacheStats.cacheSource === 'provider-reported') {
+            cacheSource = 'provider-reported';
+          }
+        }
         if (resp.loadDurationMs > 250 && stepCount > 1) {
           anyColdReload = true;
         }
 
         let effectiveContent = resp.content;
         let effectiveThinking = resp.thinking;
+        let effectiveReasoningContent =
+          resp.reasoningContent ??
+          (activeProvider === 'deepseek' && resp.thinking ? resp.thinking : undefined);
         let toolCalls: ParsedToolCall[] =
           resp.toolCalls.length > 0
             ? resp.toolCalls
@@ -1520,35 +1674,54 @@ export class AgentOrchestrator {
             turnThinkOverride = false;
           }
           const nudgeTagFilter = createTagFilter();
-          const nudgeSignal = AbortSignal.any([
-            ac.signal,
-            AbortSignal.timeout(Math.min(60_000, profile.stepTimeoutMs)),
-          ]);
-          const nudgeResp = await this.ollama.chatStream({
-            model: mainOpts.model || resolvedMainModel,
-            think: false,
-            keep_alive: mainOpts.keepAlive,
-            options: { ...mainOpts.options, num_predict: Math.max(2048, profile.numPredict) },
-            ...(toolsCapable ? { tools: threadTools } : {}),
-            messages: [
-              ...(packed.messages as OllamaChatMessage[]),
-              {
-                role: 'user',
-                content: `Based on your reasoning (${resp.thinking.slice(-600)}), emit the exact tool call, code block (<file_write>/<replace_symbol>/<replace_range>), or final answer now.`,
+          const nudgeSignal = isCloudProvider
+            ? ac.signal
+            : AbortSignal.any([
+                ac.signal,
+                AbortSignal.timeout(Math.min(60_000, profile.stepTimeoutMs)),
+              ]);
+          const nudgeResp = await this.router.chatStream(
+            activeProvider,
+            {
+              model: mainOpts.model || resolvedMainModel,
+              think: false,
+              keep_alive: mainOpts.keepAlive,
+              options: { ...mainOpts.options, num_predict: Math.max(2048, profile.numPredict) },
+              ...(toolsCapable ? { tools: threadTools } : {}),
+              messages: [
+                ...(packed.messages as OllamaChatMessage[]),
+                {
+                  role: 'user',
+                  content:
+                    toolSystem === 'codemode'
+                      ? `Based on your reasoning (${resp.thinking.slice(-600)}), emit the exact \`execute_code\` tool call, \`finish_turn\`, or final answer now.`
+                      : `Based on your reasoning (${resp.thinking.slice(-600)}), emit the exact tool call, code block (<file_write>/<replace_symbol>/<replace_range>), or final answer now.`,
+                },
+              ],
+              signal: nudgeSignal,
+              onContentDelta: (delta) => {
+                if (toolSystem === 'codemode') {
+                  emitRawContent(delta);
+                } else {
+                  nudgeTagFilter.push(delta);
+                }
               },
-            ],
-            signal: nudgeSignal,
-            onContentDelta: (delta) => {
-              nudgeTagFilter.push(delta);
             },
-          });
-          nudgeTagFilter.flush();
+            thread.effort,
+          );
+          if (toolSystem !== 'codemode') {
+            nudgeTagFilter.flush();
+          }
           totalPromptEvalTokens += nudgeResp.promptEvalCount;
           totalPromptEvalMs += nudgeResp.promptEvalDurationMs;
           totalEvalTokens += nudgeResp.evalCount;
           totalEvalMs += nudgeResp.evalDurationMs;
           effectiveContent = nudgeResp.content || resp.content;
           effectiveThinking = nudgeResp.thinking || resp.thinking;
+          effectiveReasoningContent =
+            nudgeResp.reasoningContent ??
+            resp.reasoningContent ??
+            (activeProvider === 'deepseek' ? effectiveThinking : undefined);
           toolCalls =
             nudgeResp.toolCalls.length > 0
               ? nudgeResp.toolCalls
@@ -1560,8 +1733,11 @@ export class AgentOrchestrator {
           consecutiveThinkExhaustions = 0;
         }
 
-        // Extract raw code-paste blocks (<file_write>, <replace_symbol>, <replace_range>)
-        const pasteExtraction = extractCodePasteBlocks(effectiveContent, effectiveThinking);
+        // Extract raw code-paste blocks (<file_write>, <replace_symbol>, <replace_range>) in smolcode mode only
+        const pasteExtraction =
+          toolSystem === 'codemode'
+            ? { blocks: [] as ParsedCodePasteBlock[], cleanedContent: effectiveContent.trim() }
+            : extractCodePasteBlocks(effectiveContent, effectiveThinking);
         const cleanedAssistantContent = pasteExtraction.cleanedContent;
         const preallocatedLogs = new Map<ParsedToolCall, ToolCallLog>();
         const pasteCalls: ParsedToolCall[] = pasteExtraction.blocks.map(
@@ -1593,6 +1769,65 @@ export class AgentOrchestrator {
         const allCalls = [...pasteCalls, ...toolCalls];
 
         if (allCalls.length === 0) {
+          // Enforce Plan Mode interactive card (propose_plan / request_user_input) before exiting
+          if (thread.interactionMode === 'plan' && !planProposedInTurn && !questionAskedInTurn) {
+            const proseText = cleanedAssistantContent.trim();
+            if (planEnforcementNudges < 1 && proseText.length > 0) {
+              planEnforcementNudges += 1;
+              steps.push({
+                id: randomUUID(),
+                assistantContent: proseText,
+                assistantThinking: stepThinking,
+                ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
+                followUpUserPrompt: looksLikeProseQuestions(proseText)
+                  ? 'PLAN MODE REQUIREMENT: Do not ask clarifying questions in plain prose. Call `request_user_input` now with clickable options so the user can answer interactively.'
+                  : 'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, steps })` right now with your finalized steps so the user gets the interactive "Implement plan" approval button.',
+                toolCalls: [],
+              });
+              finalAnswer = '';
+              continue;
+            }
+            const parsedProsePlan = parseStructuredPlanFromProse(proseText);
+            if (parsedProsePlan && !looksLikeProseQuestions(proseText)) {
+              const autoPlan: StructuredPlan = {
+                id: randomUUID(),
+                title: parsedProsePlan.title,
+                summary: parsedProsePlan.summary,
+                steps: parsedProsePlan.steps.map((title, idx) => ({
+                  id: `step-${idx + 1}`,
+                  title,
+                  status: 'pending',
+                })),
+                approved: false,
+              };
+              this.store.updateTurn(assistantTurn.id, { plan: autoPlan });
+              this.emit({
+                type: 'plan_proposed',
+                threadId: thread.id,
+                turnId: assistantTurn.id,
+                plan: autoPlan,
+              });
+              planProposedInTurn = true;
+            }
+          }
+
+          // Guard against premature empty exit after tool steps without a response
+          if (!finalAnswer && !cleanedAssistantContent.trim() && emptyResponseNudges < 1) {
+            emptyResponseNudges += 1;
+            steps.push({
+              id: randomUUID(),
+              assistantContent: effectiveThinking.trim().slice(-600),
+              assistantThinking: stepThinking,
+              ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
+              followUpUserPrompt:
+                thread.interactionMode === 'plan'
+                  ? 'You paused without calling `propose_plan`, `request_user_input`, or emitting a reply. Please invoke the next tool or present the plan now.'
+                  : 'You paused without emitting tool calls or a summary. Continue executing any needed file edits/checks, or explain your findings and call `finish_turn`.',
+              toolCalls: [],
+            });
+            continue;
+          }
+
           if (!finalAnswer) finalAnswer = cleanedAssistantContent.trim();
           // Run Stage B verification automatically if files were modified since last verify
           const currentEpoch = loopGuard.getMutationEpoch();
@@ -1614,6 +1849,7 @@ export class AgentOrchestrator {
               toolLogs,
               steps,
               assistantContent: cleanedAssistantContent,
+              reasoningContent: effectiveReasoningContent,
               signal: ac.signal,
               onVerifyTime: (ms) => {
                 verifyMs += ms;
@@ -1639,6 +1875,7 @@ export class AgentOrchestrator {
           id: randomUUID(),
           assistantContent: cleanedAssistantContent,
           assistantThinking: stepThinking,
+          ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
           toolCalls: [],
         };
 
@@ -1780,7 +2017,7 @@ export class AgentOrchestrator {
                     filePath,
                     lookup.pointer,
                   );
-                  if (guard.action === 'halt') {
+                  if (guard.action === 'pivot' || guard.action === 'escalate') {
                     return { kind: 'guard', item, guard };
                   }
                   return {
@@ -1793,7 +2030,7 @@ export class AgentOrchestrator {
               }
 
               const guard = loopGuard.recordToolAttempt(tc.name, effectiveArgs);
-              if (guard.action === 'halt' || guard.action === 'pivot') {
+              if (guard.action === 'pivot' || guard.action === 'escalate') {
                 return { kind: 'guard', item, guard };
               }
               if (guard.action === 'dedup') {
@@ -1837,23 +2074,6 @@ export class AgentOrchestrator {
               }),
             );
 
-            const finalizeRemainingBatchLogs = (fromIdx: number, haltMsg: string) => {
-              for (let j = fromIdx; j < batchResults.length; j++) {
-                const rem = batchResults[j].item;
-                if (rem.logEntry.status === 'running') {
-                  rem.logEntry.status = 'error';
-                  rem.logEntry.durationMs = Date.now() - rem.startedAt;
-                  rem.logEntry.resultPreview = haltMsg;
-                  this.emit({
-                    type: 'tool_update',
-                    threadId: thread.id,
-                    turnId: assistantTurn.id,
-                    tool: { ...rem.logEntry },
-                  });
-                }
-              }
-            };
-
             for (let idx = 0; idx < batchResults.length; idx++) {
               const res = batchResults[idx];
               const { tc, effectiveArgs, logEntry, startedAt } = res.item;
@@ -1869,6 +2089,8 @@ export class AgentOrchestrator {
                   tool: { ...logEntry },
                 });
                 stepItem.toolCalls.push({
+                  ...(tc.id ? { callId: tc.id } : {}),
+                  ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
                   name: tc.name,
                   arguments: effectiveArgs,
                   result: res.output,
@@ -1886,15 +2108,15 @@ export class AgentOrchestrator {
                   turnId: assistantTurn.id,
                   tool: { ...logEntry },
                 });
-                if (guard.action === 'halt') {
-                  finalizeRemainingBatchLogs(idx + 1, 'Stopped due to earlier LoopGuard halt.');
-                  finalAnswer = `${guard.reason}\n\nPartial progress summary:\n- Modified files: ${ledger.modifiedFiles.join(', ') || 'none'}`;
-                  break;
+                if (guard.action === 'escalate' && guard.reason) {
+                  stepItem.followUpUserPrompt = guard.reason;
                 }
                 stepItem.toolCalls.push({
+                  ...(tc.id ? { callId: tc.id } : {}),
+                  ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
                   name: tc.name,
                   arguments: effectiveArgs,
-                  result: guard.reason ?? 'Pivot required.',
+                  result: guard.reason ?? 'Try a different approach.',
                 });
               } else if (res.kind === 'err') {
                 stepHadError = true;
@@ -1915,16 +2137,20 @@ export class AgentOrchestrator {
                   true,
                   errMsg,
                 );
+                const retryNote =
+                  outcomeCheck.action !== 'allow' && outcomeCheck.reason
+                    ? `\n\n[${outcomeCheck.reason}]`
+                    : '';
+                if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
+                  stepItem.followUpUserPrompt = outcomeCheck.reason;
+                }
                 stepItem.toolCalls.push({
+                  ...(tc.id ? { callId: tc.id } : {}),
+                  ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
                   name: tc.name,
                   arguments: effectiveArgs,
-                  result: `Tool error: ${errMsg}`,
+                  result: `Tool error: ${errMsg}${retryNote}`,
                 });
-                if (outcomeCheck.action === 'halt') {
-                  finalizeRemainingBatchLogs(idx + 1, 'Stopped due to earlier error halt.');
-                  finalAnswer = outcomeCheck.reason ?? 'Stopped after repeated errors.';
-                  break;
-                }
               } else {
                 const { execResult } = res;
                 if (execResult.isError || execResult.denied) stepHadError = true;
@@ -1948,17 +2174,21 @@ export class AgentOrchestrator {
                   Boolean(execResult.isError),
                   execResult.output,
                 );
+                const retryNote =
+                  outcomeCheck.action !== 'allow' && outcomeCheck.reason
+                    ? `\n\n[${outcomeCheck.reason}]`
+                    : '';
+                if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
+                  stepItem.followUpUserPrompt = outcomeCheck.reason;
+                }
                 stepItem.toolCalls.push({
+                  ...(tc.id ? { callId: tc.id } : {}),
+                  ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
                   name: tc.name,
                   arguments: effectiveArgs,
-                  result: execResult.output,
+                  result: `${execResult.output}${retryNote}`,
                   isReadOnlySlice: execResult.isReadOnlySlice,
                 });
-                if (outcomeCheck.action === 'halt') {
-                  finalizeRemainingBatchLogs(idx + 1, 'Stopped due to earlier error halt.');
-                  finalAnswer = outcomeCheck.reason ?? 'Stopped after repeated errors.';
-                  break;
-                }
               }
             }
             continue;
@@ -1999,17 +2229,24 @@ export class AgentOrchestrator {
               tool: { ...logEntry },
             });
             const outcomeCheck = loopGuard.recordOutcome(`json:${tc.name}`, true, tc.parseError);
+            const retryNote =
+              outcomeCheck.action !== 'allow' && outcomeCheck.reason
+                ? `\n\n[${outcomeCheck.reason}]`
+                : '';
+            if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
+              stepItem.followUpUserPrompt = outcomeCheck.reason;
+            }
             stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               name: tc.name,
               arguments: tc.arguments,
-              result: tc.name.startsWith('__code_paste_')
-                ? tc.parseError
-                : `Tool argument JSON parse error for "${tc.name}": ${tc.parseError}. Re-emit valid JSON matching the tool schema.`,
+              result: `${
+                tc.name.startsWith('__code_paste_')
+                  ? tc.parseError
+                  : `Tool argument JSON parse error for "${tc.name}": ${tc.parseError}. Re-emit valid JSON matching the tool schema.`
+              }${retryNote}`,
             });
-            if (outcomeCheck.action === 'halt') {
-              finalAnswer = outcomeCheck.reason ?? 'Stopped after repeated malformed tool JSON.';
-              break;
-            }
             continue;
           }
 
@@ -2044,21 +2281,6 @@ export class AgentOrchestrator {
 
           const tTool = Date.now();
 
-          if (guard.action === 'halt') {
-            stepHadError = true;
-            logEntry.status = 'error';
-            logEntry.resultPreview = guard.reason;
-            logEntry.durationMs = Date.now() - tTool;
-            this.emit({
-              type: 'tool_update',
-              threadId: thread.id,
-              turnId: assistantTurn.id,
-              tool: { ...logEntry },
-            });
-            finalAnswer = `${guard.reason}\n\nPartial progress summary:\n- Modified files: ${ledger.modifiedFiles.join(', ') || 'none'}`;
-            break;
-          }
-
           if (guard.action === 'dedup') {
             logEntry.status = 'ok';
             logEntry.resultPreview = guard.reason;
@@ -2070,6 +2292,8 @@ export class AgentOrchestrator {
               tool: { ...logEntry },
             });
             stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               name: tc.name,
               arguments: tc.arguments,
               result: guard.reason ?? 'Already inspected in this unchanged workspace state.',
@@ -2077,7 +2301,7 @@ export class AgentOrchestrator {
             continue;
           }
 
-          if (guard.action === 'pivot') {
+          if (guard.action === 'pivot' || guard.action === 'escalate') {
             stepHadError = true;
             logEntry.status = 'error';
             logEntry.resultPreview = guard.reason;
@@ -2088,10 +2312,15 @@ export class AgentOrchestrator {
               turnId: assistantTurn.id,
               tool: { ...logEntry },
             });
+            if (guard.action === 'escalate' && guard.reason) {
+              stepItem.followUpUserPrompt = guard.reason;
+            }
             stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               name: tc.name,
               arguments: tc.arguments,
-              result: guard.reason ?? 'Pivot required.',
+              result: guard.reason ?? 'Try a different approach.',
             });
             continue;
           }
@@ -2113,6 +2342,11 @@ export class AgentOrchestrator {
               stepNumber: stepCount,
               logEntry,
               signal: ac.signal,
+              toolLogs,
+              onTokensSaved: (astDelta, hashDelta) => {
+                tokensSavedByAst += astDelta;
+                tokensSavedByHashline += hashDelta;
+              },
             });
 
             if (execResult.isError || execResult.denied) stepHadError = true;
@@ -2141,11 +2375,20 @@ export class AgentOrchestrator {
               Boolean(execResult.isError),
               execResult.output,
             );
-            if (outcomeCheck.action === 'halt') {
-              finalAnswer = outcomeCheck.reason ?? 'Stopped after repeated errors.';
-              break;
+            const retryNote =
+              outcomeCheck.action !== 'allow' && outcomeCheck.reason
+                ? `\n\n[${outcomeCheck.reason}]`
+                : '';
+            if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
+              stepItem.followUpUserPrompt = outcomeCheck.reason;
             }
 
+            if (tc.name === 'propose_plan' && !execResult.isError) {
+              planProposedInTurn = true;
+            }
+            if (tc.name === 'request_user_input') {
+              questionAskedInTurn = true;
+            }
             if (tc.name === 'finish_turn') {
               finishRequested = {
                 summary: String(tc.arguments.summary ?? 'Completed.'),
@@ -2153,9 +2396,11 @@ export class AgentOrchestrator {
             }
 
             stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               name: tc.name,
               arguments: tc.arguments,
-              result: execResult.output,
+              result: `${execResult.output}${retryNote}`,
               isReadOnlySlice: execResult.isReadOnlySlice,
               isCommandOutput: execResult.isCommandOutput,
               exitCode: execResult.exitCode,
@@ -2178,15 +2423,20 @@ export class AgentOrchestrator {
               true,
               errMsg,
             );
+            const retryNote =
+              outcomeCheck.action !== 'allow' && outcomeCheck.reason
+                ? `\n\n[${outcomeCheck.reason}]`
+                : '';
+            if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
+              stepItem.followUpUserPrompt = outcomeCheck.reason;
+            }
             stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               name: tc.name,
               arguments: tc.arguments,
-              result: `Tool error: ${errMsg}`,
+              result: `Tool error: ${errMsg}${retryNote}`,
             });
-            if (outcomeCheck.action === 'halt') {
-              finalAnswer = outcomeCheck.reason ?? 'Stopped after repeated errors.';
-              break;
-            }
           }
         }
 
@@ -2195,6 +2445,43 @@ export class AgentOrchestrator {
         if (finalAnswer) break;
 
         if (finishRequested && !stepHadError) {
+          if (
+            thread.interactionMode === 'plan' &&
+            !planProposedInTurn &&
+            !questionAskedInTurn
+          ) {
+            const combinedText = [cleanedAssistantContent, finishRequested.summary]
+              .filter(Boolean)
+              .join('\n');
+            if (planEnforcementNudges < 1) {
+              planEnforcementNudges += 1;
+              stepItem.followUpUserPrompt =
+                'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, steps })` (or `request_user_input` if clarifying) before `finish_turn` so the user gets the interactive Approve button.';
+              continue;
+            }
+            const parsedFinishPlan = parseStructuredPlanFromProse(combinedText);
+            if (parsedFinishPlan && !looksLikeProseQuestions(combinedText)) {
+              const autoPlan: StructuredPlan = {
+                id: randomUUID(),
+                title: parsedFinishPlan.title,
+                summary: parsedFinishPlan.summary,
+                steps: parsedFinishPlan.steps.map((title, idx) => ({
+                  id: `step-${idx + 1}`,
+                  title,
+                  status: 'pending',
+                })),
+                approved: false,
+              };
+              this.store.updateTurn(assistantTurn.id, { plan: autoPlan });
+              this.emit({
+                type: 'plan_proposed',
+                threadId: thread.id,
+                turnId: assistantTurn.id,
+                plan: autoPlan,
+              });
+              planProposedInTurn = true;
+            }
+          }
           const currentEpoch = loopGuard.getMutationEpoch();
           if (
             ledger.modifiedFiles.length > 0 &&
@@ -2214,6 +2501,7 @@ export class AgentOrchestrator {
               toolLogs,
               steps,
               assistantContent: finishRequested.summary,
+              reasoningContent: effectiveReasoningContent,
               signal: ac.signal,
               onVerifyTime: (ms) => {
                 verifyMs += ms;
@@ -2238,9 +2526,21 @@ export class AgentOrchestrator {
       const thinkMs = Date.now() - tThink;
 
       if (!finalAnswer) {
-        finalAnswer = ac.signal.aborted
-          ? 'Turn stopped by user.'
-          : `Completed ${stepCount} steps. Modified: ${ledger.modifiedFiles.join(', ') || 'none'}.`;
+        if (ac.signal.aborted) {
+          finalAnswer = 'Turn stopped by user.';
+        } else {
+          const lastProseStep = [...steps]
+            .reverse()
+            .find((s) => s.assistantContent.trim().length > 0)
+            ?.assistantContent.trim();
+          const thinkTail = fullThinking.trim()
+            ? fullThinking.trim().slice(-900)
+            : '';
+          finalAnswer =
+            lastProseStep ||
+            thinkTail ||
+            `Completed ${stepCount} steps. Modified: ${ledger.modifiedFiles.join(', ') || 'none'}.`;
+        }
       }
 
       // ================================================================
@@ -2248,8 +2548,8 @@ export class AgentOrchestrator {
       // ================================================================
       let threadTitle: string | undefined;
       if (thread.title === 'New thread') {
-        if (!useDistinctFastModel) {
-          // Single-model setup: derive heuristic title locally to avoid evicting Main's KV cache
+        if (!useDistinctFastModel && !isCloudProvider) {
+          // Single-model local setup: derive heuristic title locally to avoid evicting Main's KV cache
           threadTitle = buildHeuristicThreadTitle(params.userPrompt);
         } else {
           threadTitle = await this.generateThreadTitle(
@@ -2267,13 +2567,20 @@ export class AgentOrchestrator {
       const evalPerSec =
         totalEvalMs > 0 ? Number(((totalEvalTokens / totalEvalMs) * 1000).toFixed(1)) : 0;
       const effectivePrefixReused = (kvPrefixReused || stepCount > 1) && !anyColdReload;
-      const kvCacheHitRate = effectivePrefixReused
-        ? Math.min(0.98, Number((zoneA.prefixTokens / Math.max(1, activeContextTokens)).toFixed(2)))
-        : 0;
+      const reportedHitRate =
+        cacheSource === 'provider-reported' && totalPromptEvalTokens > 0
+          ? Number(Math.min(0.99, totalCachedInputTokens / totalPromptEvalTokens).toFixed(2))
+          : null;
+      const kvCacheHitRate =
+        reportedHitRate ??
+        (effectivePrefixReused
+          ? Math.min(0.98, Number((zoneA.prefixTokens / Math.max(1, activeContextTokens)).toFixed(2)))
+          : 0);
+      const subagentCount = toolLogs.filter((t) => Boolean(t.subagentRun)).length;
 
       const telemetry: TelemetrySnapshot = {
         kvCacheHitRate,
-        kvPrefixReused,
+        kvPrefixReused: effectivePrefixReused || totalCachedInputTokens > 0,
         kvPrefixTokens: zoneA.prefixTokens,
         promptEvalTokens: totalPromptEvalTokens,
         promptEvalMs: totalPromptEvalMs,
@@ -2284,6 +2591,17 @@ export class AgentOrchestrator {
         tokensSavedByFolding,
         activeContextTokens: activeContextTokens || estimateTokens(zoneA.systemPrompt),
         contextBudget: mainOpts.options.num_ctx,
+        adaptiveNumCtx: mainOpts.adaptiveNumCtx,
+        vramSpillDetected: mainOpts.vramSpillDetected,
+        diagnosticsMs: verifyMs || undefined,
+        subagentCount: subagentCount || undefined,
+        cacheStats: {
+          cachedInputTokens: totalCachedInputTokens,
+          cacheWriteTokens: totalCacheWriteTokens,
+          uncachedInputTokens: totalUncachedInputTokens,
+          estimatedCostUsd: Number(totalEstimatedCostUsd.toFixed(6)),
+          cacheSource,
+        },
         stageTimingsMs: {
           prefetch: prefetchMs,
           scout: scoutMs,
@@ -2295,11 +2613,14 @@ export class AgentOrchestrator {
       };
 
       const persistedTurn = this.store.listTurns(thread.id).find((t) => t.id === assistantTurn.id);
+      this.swarm.finalizeTurnSwarm(assistantTurn.id, ac.signal.aborted);
+      const latestSwarm = this.swarm.getSession(assistantTurn.id) ?? persistedTurn?.swarm;
       const completedTurn: TurnRecord = {
         ...assistantTurn,
         ...(persistedTurn?.plan ? { plan: persistedTurn.plan } : {}),
         ...(persistedTurn?.questionPrompt ? { questionPrompt: persistedTurn.questionPrompt } : {}),
         ...(persistedTurn?.generatedImages ? { generatedImages: persistedTurn.generatedImages } : {}),
+        ...(latestSwarm ? { swarm: latestSwarm } : {}),
         content: finalAnswer,
         thinking: fullThinking || undefined,
         toolCalls: toolLogs,
@@ -2334,16 +2655,19 @@ export class AgentOrchestrator {
         }
       }
     } catch (error) {
+      this.swarm.finalizeTurnSwarm(assistantTurn.id, ac.signal.aborted);
       const msg = error instanceof Error ? error.message : String(error);
-      const isAbort = ac.signal.aborted || /abort/i.test(msg);
-      const finalMsg = isAbort ? 'Turn stopped by user.' : `Error: ${msg}`;
+      const isUserAbort = ac.signal.aborted;
+      const finalMsg = isUserAbort
+        ? 'Turn stopped by user.'
+        : `Error: ${msg || 'Inference request failed.'}`;
       this.store.updateTurn(assistantTurn.id, {
         content: finalMsg,
         toolCalls: toolLogs,
         ledger,
       });
       this.store.updateThread(thread.id, {
-        status: isAbort ? 'idle' : 'error',
+        status: isUserAbort ? 'idle' : 'error',
       });
       this.emit({
         type: 'turn_error',
@@ -2364,6 +2688,19 @@ export class AgentOrchestrator {
     for (let i = turns.length - 1; i >= 0; i--) {
       const t = turns[i];
       if (t.plan?.approved) {
+        return { turnId: t.id, plan: t.plan };
+      }
+    }
+    return null;
+  }
+
+  private findLatestProposedPlan(
+    threadId: string,
+  ): { turnId: string; plan: StructuredPlan } | null {
+    const turns = this.store.listTurns(threadId);
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const t = turns[i];
+      if (t.plan && !t.plan.approved) {
         return { turnId: t.id, plan: t.plan };
       }
     }
@@ -2427,6 +2764,7 @@ export class AgentOrchestrator {
     toolLogs: ToolCallLog[];
     steps: StepHistoryItem[];
     assistantContent: string;
+    reasoningContent?: string;
     signal: AbortSignal;
     onVerifyTime: (ms: number) => void;
   }): Promise<{ passed: boolean; haltReason?: string }> {
@@ -2448,12 +2786,14 @@ export class AgentOrchestrator {
       tool: verifyLog,
     });
 
+    const settings = this.store.getSettings();
     const results = await runStageBVerification(
       params.workdir,
       params.depth,
       params.modifiedFiles,
       params.signal,
       params.timeoutMs,
+      settings.useDiagnosticDaemon !== false ? this.diagnostics : undefined,
     );
     const elapsed = Date.now() - t0;
     params.onVerifyTime(elapsed);
@@ -2489,24 +2829,29 @@ export class AgentOrchestrator {
       true,
       failed.digest,
     );
+    const retryHint =
+      outcomeCheck.action !== 'allow' && outcomeCheck.reason
+        ? `\n\n[${outcomeCheck.reason}]`
+        : '';
     params.ledger.activeErrors = [failed.digest];
     params.steps.push({
       id: randomUUID(),
       assistantContent: params.assistantContent,
+      ...(params.reasoningContent !== undefined ? { reasoningContent: params.reasoningContent } : {}),
+      ...(outcomeCheck.action === 'escalate' && outcomeCheck.reason
+        ? { followUpUserPrompt: outcomeCheck.reason }
+        : {}),
       toolCalls: [
         {
           name: 'verify_gate',
           arguments: { check: failed.label },
-          result: `Verification failed (${failed.label}). Fix these errors:\n${failed.digest}`,
+          result: `Verification failed (${failed.label}). Fix these errors:\n${failed.digest}${retryHint}`,
           isCommandOutput: true,
           exitCode: 1,
         },
       ],
     });
-    return {
-      passed: false,
-      ...(outcomeCheck.action === 'halt' ? { haltReason: outcomeCheck.reason } : {}),
-    };
+    return { passed: false };
   }
 
   private async recordDiskMutation(params: {
@@ -2520,7 +2865,7 @@ export class AgentOrchestrator {
     inside: boolean;
     structural: boolean;
     trackChurn: boolean;
-  }): Promise<void> {
+  }): Promise<DiagnosticIssue[]> {
     if (params.inside && !params.ledger.modifiedFiles.includes(params.relPath)) {
       params.ledger.modifiedFiles.push(params.relPath);
     }
@@ -2533,14 +2878,44 @@ export class AgentOrchestrator {
       this.indexer.markDirty(params.workdir, params.relPath, params.structural);
       const nextText = readFileSync(params.absPath, 'utf8');
       const parsed = await this.treeSitter.extractSymbolsAndImports(params.relPath, nextText);
+      const lineCount = nextText.split(/\r?\n/).length;
       params.index.files.set(params.relPath, {
         relPath: params.relPath,
         mtimeMs: Date.now(),
         symbols: parsed.symbols,
         imports: parsed.imports,
-        lineCount: nextText.split(/\r?\n/).length,
+        lineCount,
       });
+      this.indexer.trigramIndex.indexFile(
+        params.index.projectId,
+        params.relPath,
+        nextText,
+        Date.now(),
+        lineCount,
+      );
+      if (parsed.references) {
+        this.store.replaceFileSymbolRefs(
+          params.index.projectId,
+          params.relPath,
+          parsed.references.map((r) => ({
+            projectId: params.index.projectId,
+            fromFile: params.relPath,
+            fromSymbol: r.fromSymbol,
+            toSymbol: r.toSymbol,
+            toFile: null,
+            refKind: r.refKind,
+            line: r.line,
+          })),
+        );
+      }
+      const settings = this.store.getSettings();
+      if (settings.useDiagnosticDaemon !== false) {
+        this.diagnostics.notifyFileChanged(params.workdir, params.relPath, nextText);
+        const diag = this.diagnostics.checkFiles(params.workdir, [params.relPath], 6);
+        return diag.issues.filter((i) => i.severity === 'error');
+      }
     }
+    return [];
   }
 
   private async executeTool(params: {
@@ -2559,6 +2934,8 @@ export class AgentOrchestrator {
     stepNumber: number;
     logEntry: ToolCallLog;
     signal: AbortSignal;
+    toolLogs?: ToolCallLog[];
+    onTokensSaved?: (astDelta: number, hashDelta: number) => void;
   }): Promise<{
     output: string;
     isError?: boolean;
@@ -2588,6 +2965,100 @@ export class AgentOrchestrator {
       stepNumber,
       logEntry,
     } = params;
+
+    if (toolName === 'execute_code') {
+      const code = String(args.code ?? '');
+      const result = await runCodemodeScript({
+        code,
+        signal: params.signal,
+        dispatchTool: async (rawInnerName, rawInnerArgs) => {
+          const innerName = rawInnerName.trim();
+          const innerArgs = normalizeToolArguments(innerName, rawInnerArgs);
+          const innerLog: ToolCallLog = {
+            id: randomUUID(),
+            toolName: innerName,
+            summary: summarizeToolArgs(innerName, innerArgs),
+            argsPreview: JSON.stringify(innerArgs).slice(0, 140),
+            status: 'running',
+            filePath: typeof innerArgs.filePath === 'string' ? innerArgs.filePath : undefined,
+          };
+          params.toolLogs?.push(innerLog);
+          this.emit({
+            type: 'tool_update',
+            threadId: thread.id,
+            turnId: assistantTurnId,
+            tool: innerLog,
+          });
+          const tInner = Date.now();
+          const guard = loopGuard.recordToolAttempt(innerName, innerArgs);
+          if (guard.action === 'pivot' || guard.action === 'escalate') {
+            innerLog.status = 'error';
+            innerLog.durationMs = Date.now() - tInner;
+            innerLog.resultPreview = guard.reason;
+            this.emit({
+              type: 'tool_update',
+              threadId: thread.id,
+              turnId: assistantTurnId,
+              tool: { ...innerLog },
+            });
+            return { output: guard.reason ?? 'Stopped by LoopGuard.', isError: true };
+          }
+          try {
+            const innerRes = await this.executeTool({
+              ...params,
+              toolName: innerName,
+              args: innerArgs,
+              logEntry: innerLog,
+            });
+            innerLog.status = innerRes.denied ? 'denied' : innerRes.isError ? 'error' : 'ok';
+            innerLog.durationMs = Date.now() - tInner;
+            innerLog.resultPreview = innerRes.output.slice(0, 200);
+            innerLog.filePath = innerRes.filePath ?? innerLog.filePath;
+            innerLog.linesAdded = innerRes.linesAdded;
+            innerLog.linesRemoved = innerRes.linesRemoved;
+            params.onTokensSaved?.(
+              innerRes.tokensSavedByAst ?? 0,
+              innerRes.tokensSavedByHashline ?? 0,
+            );
+            this.emit({
+              type: 'tool_update',
+              threadId: thread.id,
+              turnId: assistantTurnId,
+              tool: { ...innerLog },
+            });
+            loopGuard.recordOutcome(
+              `${innerName}:${innerRes.filePath ?? ''}`,
+              Boolean(innerRes.isError),
+              innerRes.output,
+            );
+            return innerRes;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            innerLog.status = 'error';
+            innerLog.durationMs = Date.now() - tInner;
+            innerLog.resultPreview = msg.slice(0, 200);
+            this.emit({
+              type: 'tool_update',
+              threadId: thread.id,
+              turnId: assistantTurnId,
+              tool: { ...innerLog },
+            });
+            loopGuard.recordOutcome(
+              `${innerName}:${typeof innerArgs.filePath === 'string' ? innerArgs.filePath : ''}`,
+              true,
+              msg,
+            );
+            return { output: msg, isError: true };
+          }
+        },
+      });
+      logEntry.liveOutput = result.output;
+      return {
+        output: result.output,
+        isError: result.isError,
+        denied: result.denied,
+      };
+    }
 
     if (toolName === 'propose_plan') {
       const rawSteps = Array.isArray(args.steps) ? args.steps : [];
@@ -2726,6 +3197,7 @@ export class AgentOrchestrator {
         toolName === 'create_file' ||
         toolName === 'delete_file' ||
         toolName === 'move_file' ||
+        toolName === 'copy_file' ||
         toolName === 'save_skill' ||
         toolName === 'generate_image' ||
         toolName.startsWith('__code_paste_'))
@@ -2988,11 +3460,175 @@ export class AgentOrchestrator {
     if (toolName === 'repo_search') {
       const query = String(args.query ?? '');
       const pathPrefix = args.pathPrefix ? String(args.pathPrefix) : undefined;
+      const trigramCandidates = this.indexer.queryTrigramCandidates(index.projectId, query);
       return {
-        output: runRepoSearch(index, query, pathPrefix, 30, (relPath) =>
-          this.indexer.getCachedFileLines(workdir, relPath),
+        output: runRepoSearch(
+          index,
+          query,
+          pathPrefix,
+          30,
+          (relPath) => this.indexer.getCachedFileLines(workdir, relPath),
+          trigramCandidates,
         ),
         isReadOnlySlice: true,
+      };
+    }
+
+    if (toolName === 'get_callers') {
+      const symbolName = String(args.symbolName ?? '').trim();
+      if (!symbolName) return { output: 'symbolName is required.', isError: true };
+      const refs = this.indexer.queryCallers(index.projectId, symbolName, 25);
+      if (refs.length === 0) {
+        return { output: `No indexed references found for "${symbolName}".`, isReadOnlySlice: true };
+      }
+      return {
+        output: refs
+          .map((r) => `${r.fromFile}:${r.line} (${r.refKind} inside ${r.fromSymbol})`)
+          .join('\n'),
+        isReadOnlySlice: true,
+      };
+    }
+
+    if (toolName === 'check_diagnostics') {
+      const filePaths = Array.isArray(args.filePaths)
+        ? args.filePaths.map((f) => String(f))
+        : ledger.modifiedFiles;
+      const diag = this.diagnostics.checkFiles(workdir, filePaths);
+      logEntry.diagnostics = diag.issues;
+      if (!diag.available) {
+        return { output: 'TypeScript diagnostic daemon unavailable in this workspace.', isReadOnlySlice: true };
+      }
+      return {
+        output:
+          diag.issues.length === 0
+            ? `0 errors (${diag.durationMs}ms)`
+            : formatDiagnosticIssues(diag.issues),
+        isReadOnlySlice: true,
+      };
+    }
+
+    if (toolName === 'spawn_subagent') {
+      const rawRole = String(args.role ?? 'scout');
+      const role: 'scout' | 'verifier' | 'worker' =
+        rawRole === 'verifier' ? 'verifier' : rawRole === 'worker' ? 'worker' : 'scout';
+      const task = String(args.task ?? '').trim();
+      if (!task) return { output: 'spawn_subagent requires a non-empty task.', isError: true };
+      const res = await this.subagents.runSubagent({
+        parentThread: thread,
+        parentTurnId: assistantTurnId,
+        workdir,
+        index,
+        role,
+        task,
+        signal: params.signal,
+        emit: (ev) => this.emit(ev),
+        toolLogs: params.toolLogs ?? [],
+        inspectModel: (m, p) => this.getModelInfo(m, p),
+      });
+      return {
+        output: res.output,
+        isError: res.isError,
+        isReadOnlySlice: role !== 'worker',
+      };
+    }
+
+    if (toolName === 'swarm_init') {
+      const session = this.swarm.initSwarm({
+        parentThread: thread,
+        parentTurnId: assistantTurnId,
+        workdir,
+        index,
+        signal: params.signal,
+        emit: (ev) => this.emit(ev),
+        inspectModel: (m, p) => this.getModelInfo(m, p),
+        title: typeof args.title === 'string' ? args.title : undefined,
+        goalTitle: String(args.goalTitle ?? args.title ?? 'Swarm Execution'),
+        goalLine: String(args.goalLine ?? ''),
+        threads: Array.isArray(args.threads)
+          ? (args.threads as Array<{ id: string; title: string; goal: string; workerNames: string[] }>)
+          : undefined,
+        tasks:
+          args.tasks && typeof args.tasks === 'object' && !Array.isArray(args.tasks)
+            ? (args.tasks as Record<string, string>)
+            : undefined,
+      });
+      return {
+        output: `Swarm "${session.title}" initialized (${session.plan?.threads.length ?? 0} threads).`,
+      };
+    }
+
+    if (toolName === 'swarm_spawn_worker') {
+      const name = String(args.name ?? 'worker').trim();
+      const rawRole = String(args.role ?? 'scout');
+      const role = (
+        ['scout', 'researcher', 'coder', 'verifier', 'reviewer'].includes(rawRole)
+          ? rawRole
+          : 'scout'
+      ) as 'scout' | 'researcher' | 'coder' | 'verifier' | 'reviewer';
+      const brief = String(args.brief ?? '').trim();
+      if (!brief) return { output: 'swarm_spawn_worker requires a non-empty brief.', isError: true };
+      const workspaceMode =
+        args.workspace === 'worktree' || (args.workspace !== 'shared' && role === 'coder')
+          ? 'worktree'
+          : 'shared';
+      const tasks = Array.isArray(args.tasks)
+        ? args.tasks.map((t) => String(t)).filter(Boolean)
+        : undefined;
+      const res = await this.swarm.spawnWorkers({
+        parentThread: thread,
+        parentTurnId: assistantTurnId,
+        workdir,
+        index,
+        signal: params.signal,
+        emit: (ev) => this.emit(ev),
+        inspectModel: (m, p) => this.getModelInfo(m, p),
+        name,
+        role,
+        brief,
+        workspaceMode,
+        threadGroupId: typeof args.threadGroupId === 'string' ? args.threadGroupId : undefined,
+        tasks,
+        wait: Boolean(args.wait),
+      });
+      return { output: res.output };
+    }
+
+    if (toolName === 'swarm_post_message') {
+      const to = String(args.to ?? '@all');
+      const kind = (['brief', 'update', 'question', 'blocker', 'result'].includes(String(args.kind))
+        ? String(args.kind)
+        : 'update') as 'brief' | 'update' | 'question' | 'blocker' | 'result';
+      const content = String(args.content ?? '').trim();
+      if (!content) return { output: 'swarm_post_message requires content.', isError: true };
+      const res = this.swarm.postMessage({
+        turnId: assistantTurnId,
+        from: 'coordinator',
+        to,
+        kind,
+        content,
+      });
+      return { output: res.output, isError: !res.ok };
+    }
+
+    if (toolName === 'swarm_wait') {
+      const workerNames = Array.isArray(args.workerNames)
+        ? args.workerNames.map((n) => String(n)).filter(Boolean)
+        : undefined;
+      const summary = await this.swarm.waitForWorkers(assistantTurnId, workerNames);
+      return { output: summary };
+    }
+
+    if (toolName === 'swarm_status') {
+      return { output: this.swarm.getStatusSummary(assistantTurnId), isReadOnlySlice: true };
+    }
+
+    if (toolName === 'swarm_kill_worker') {
+      const target = String(args.worker ?? '').trim();
+      if (!target) return { output: 'swarm_kill_worker requires worker name or id.', isError: true };
+      const ok = await this.swarm.killWorker(assistantTurnId, target);
+      return {
+        output: ok ? `Stopped worker "${target}".` : `Worker "${target}" not found.`,
+        isError: !ok,
       };
     }
 
@@ -3066,8 +3702,9 @@ export class AgentOrchestrator {
         allowOutsideRoot: gate.allowOutsideRoot,
       });
       ledger.activeErrors = res.syntaxOk ? [] : [res.output];
+      let diagSuffix = '';
       if (res.ok) {
-        await this.recordDiskMutation({
+        const diags = await this.recordDiskMutation({
           workdir,
           index,
           ledger,
@@ -3079,9 +3716,13 @@ export class AgentOrchestrator {
           structural: !res.existed,
           trackChurn: true,
         });
+        if (diags.length > 0) {
+          logEntry.diagnostics = diags;
+          diagSuffix = `\nTypeScript diagnostics:\n${formatDiagnosticIssues(diags)}`;
+        }
       }
       return {
-        output: res.output,
+        output: `${res.output}${diagSuffix}`,
         isError: !res.syntaxOk,
         filePath: res.relPath,
         linesAdded: res.linesAdded,
@@ -3124,8 +3765,9 @@ export class AgentOrchestrator {
               allowOutsideRoot: gate.allowOutsideRoot,
             });
       ledger.activeErrors = res.syntaxOk ? [] : [res.output];
+      let diagSuffix = '';
       if (res.ok) {
-        await this.recordDiskMutation({
+        const diags = await this.recordDiskMutation({
           workdir,
           index,
           ledger,
@@ -3137,9 +3779,13 @@ export class AgentOrchestrator {
           structural: false,
           trackChurn: true,
         });
+        if (diags.length > 0) {
+          logEntry.diagnostics = diags;
+          diagSuffix = `\nTypeScript diagnostics:\n${formatDiagnosticIssues(diags)}`;
+        }
       }
       return {
-        output: res.output,
+        output: `${res.output}${diagSuffix}`,
         isError: !res.syntaxOk,
         filePath: res.relPath,
         linesAdded: res.linesAdded,
@@ -3189,8 +3835,9 @@ export class AgentOrchestrator {
         allowOutsideRoot: gate.allowOutsideRoot,
       });
       ledger.activeErrors = res.syntaxOk ? [] : [res.output];
+      let diagSuffix = '';
       if (res.ok) {
-        await this.recordDiskMutation({
+        const diags = await this.recordDiskMutation({
           workdir,
           index,
           ledger,
@@ -3202,9 +3849,13 @@ export class AgentOrchestrator {
           structural: false,
           trackChurn: true,
         });
+        if (diags.length > 0) {
+          logEntry.diagnostics = diags;
+          diagSuffix = `\nTypeScript diagnostics:\n${formatDiagnosticIssues(diags)}`;
+        }
       }
       return {
-        output: res.output,
+        output: `${res.output}${diagSuffix}`,
         isError: !res.syntaxOk,
         filePath: res.relPath,
         linesAdded: res.linesAdded,
@@ -3234,8 +3885,9 @@ export class AgentOrchestrator {
         allowOutsideRoot: gate.allowOutsideRoot,
       });
       ledger.activeErrors = res.syntaxOk ? [] : [res.output];
+      let diagSuffix = '';
       if (res.ok) {
-        await this.recordDiskMutation({
+        const diags = await this.recordDiskMutation({
           workdir,
           index,
           ledger,
@@ -3247,9 +3899,13 @@ export class AgentOrchestrator {
           structural: true,
           trackChurn: false,
         });
+        if (diags.length > 0) {
+          logEntry.diagnostics = diags;
+          diagSuffix = `\nTypeScript diagnostics:\n${formatDiagnosticIssues(diags)}`;
+        }
       }
       return {
-        output: res.output,
+        output: `${res.output}${diagSuffix}`,
         isError: !res.syntaxOk,
         filePath: res.relPath,
         linesAdded: res.linesAdded,
@@ -3325,6 +3981,46 @@ export class AgentOrchestrator {
         this.indexer.markDirty(workdir, res.toRel, true);
         if (movedEntry) {
           index.files.set(res.toRel, { ...movedEntry, relPath: res.toRel, mtimeMs: Date.now() });
+        }
+      }
+      return {
+        output: res.output,
+        filePath: res.toRel,
+      };
+    }
+
+    if (toolName === 'copy_file') {
+      const fromPath = String(args.fromPath ?? '');
+      const toPath = String(args.toPath ?? '');
+      const gate = await this.ensureFileWriteAllowed({
+        thread,
+        workdir,
+        toolName,
+        targetPaths: [fromPath, toPath],
+      });
+      if (!gate.allowed) {
+        return { output: gate.deniedOutput, denied: true, isError: true };
+      }
+      const overwrite = Boolean(args.overwrite);
+      const res = runCopyFile({
+        workdir,
+        fromPath,
+        toPath,
+        readOnly: thread.approvalPolicy === 'read-only',
+        overwrite,
+        allowOutsideRoot: gate.allowOutsideRoot,
+      });
+      if (res.toInside && !res.isDirectory && !ledger.modifiedFiles.includes(res.toRel)) {
+        ledger.modifiedFiles.push(res.toRel);
+      }
+      loopGuard.invalidateOnMutation(res.toRel);
+      readCache.invalidate(res.toRel);
+      const copiedEntry =
+        res.fromInside && !res.isDirectory ? index.files.get(res.fromRel) : undefined;
+      if (res.toInside) {
+        this.indexer.markDirty(workdir, res.toRel, true);
+        if (copiedEntry) {
+          index.files.set(res.toRel, { ...copiedEntry, relPath: res.toRel, mtimeMs: Date.now() });
         }
       }
       return {
@@ -3436,20 +4132,25 @@ export class AgentOrchestrator {
         settings,
         modelInfo: fastModelInfo,
       });
-      const resp = await this.ollama.chatStream({
-        model: opts.model,
-        think: opts.think,
-        keep_alive: opts.keepAlive,
-        options: opts.options,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Output ONLY a 3 to 6 word title for this coding task. No quotes, no markdown, no punctuation.',
-          },
-          { role: 'user', content: prompt.slice(0, 300) },
-        ],
-      });
+      const activeProvider = settings.inferenceProvider ?? 'local';
+      const resp = await this.router.chatStream(
+        activeProvider,
+        {
+          model: opts.model,
+          think: opts.think,
+          keep_alive: opts.keepAlive,
+          options: opts.options,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Output ONLY a 3 to 6 word title for this coding task. No quotes, no markdown, no punctuation.',
+            },
+            { role: 'user', content: prompt.slice(0, 300) },
+          ],
+        },
+        effort,
+      );
       const cleaned = resp.content.trim().replace(/^["'`]|["'`]$/g, '').slice(0, 56);
       return cleaned || fallback;
     } catch {

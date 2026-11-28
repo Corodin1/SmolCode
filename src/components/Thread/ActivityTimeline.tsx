@@ -1,6 +1,7 @@
 import {
   CheckCircle2,
   ChevronRight,
+  Code2,
   Eye,
   FileCode2,
   FileEdit,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import type { ToolCallLog } from '../../shared/types';
+import { SubagentLaneCard } from './SubagentLaneCard';
 
 interface ActivityTimelineProps {
   toolCalls: ToolCallLog[];
@@ -157,7 +159,8 @@ function renderSingleAction(tool: ToolCallLog) {
     tool.toolName === 'patch_hashline' ||
     tool.toolName === 'create_file' ||
     tool.toolName === 'delete_file' ||
-    tool.toolName === 'move_file';
+    tool.toolName === 'move_file' ||
+    tool.toolName === 'copy_file';
   const isRead = tool.toolName === 'read_range' || tool.toolName === 'read_symbol';
   const isSkill = tool.toolName === 'read_skill' || tool.toolName === 'save_skill';
   const isImageGen = tool.toolName === 'generate_image';
@@ -168,6 +171,7 @@ function renderSingleAction(tool: ToolCallLog) {
     tool.toolName === 'list_dir' ||
     tool.toolName === 'find_files';
   const isCmd = tool.toolName === 'run_command';
+  const isCode = tool.toolName === 'execute_code';
   const isVerify = tool.toolName === 'verify_gate';
   const isRunning = tool.status === 'running';
 
@@ -179,7 +183,11 @@ function renderSingleAction(tool: ToolCallLog) {
       : isRunning
         ? 'Loading skill'
         : 'Loaded skill'
-    : isEdit
+    : isCode
+      ? isRunning
+        ? 'Running code'
+        : 'Ran code'
+      : isEdit
     ? tool.toolName === 'create_file'
       ? isRunning
         ? 'Creating'
@@ -192,9 +200,13 @@ function renderSingleAction(tool: ToolCallLog) {
           ? isRunning
             ? 'Moving'
             : 'Moved'
-          : isRunning
-            ? 'Editing'
-            : 'Edited'
+          : tool.toolName === 'copy_file'
+            ? isRunning
+              ? 'Copying'
+              : 'Copied'
+            : isRunning
+              ? 'Editing'
+              : 'Edited'
     : isRead
       ? isRunning
         ? 'Analyzing'
@@ -248,6 +260,7 @@ function renderSingleAction(tool: ToolCallLog) {
     isWeb,
     isSearch,
     isCmd,
+    isCode,
     isVerify,
     isRunning,
     verb,
@@ -451,6 +464,8 @@ export function ActivityTimeline({
                 <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isVerify ? (
                 <ShieldCheck size={13} style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
+              ) : meta.isCode ? (
+                <Code2 size={13} style={{ color: 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isCmd ? (
                 <Terminal size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} aria-hidden="true" />
               ) : tool.status === 'ok' ? (
@@ -518,6 +533,27 @@ export function ActivityTimeline({
               <pre className="mono ag-step-details ag-live-output" aria-live="polite">
                 {tool.liveOutput}
               </pre>
+            )}
+
+            {tool.subagentRun && <SubagentLaneCard run={tool.subagentRun} />}
+
+            {tool.diagnostics && tool.diagnostics.length > 0 && (
+              <div
+                className="mono ag-step-details"
+                style={{
+                  color: 'var(--accent-amber)',
+                  fontSize: 11,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                }}
+              >
+                {tool.diagnostics.slice(0, 4).map((d, i) => (
+                  <span key={`${d.filePath}:${d.line}:${i}`}>
+                    L{d.line}:{d.column} [{d.source}] {d.message}
+                  </span>
+                ))}
+              </div>
             )}
 
             {isFailure && (

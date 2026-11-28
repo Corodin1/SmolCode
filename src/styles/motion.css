@@ -595,7 +595,8 @@
     transition-duration: 90ms;
   }
   .codex-effort-ultra-sheen,
-  .codex-effort-nebula,
+  .codex-effort-nebula-a,
+  .codex-effort-nebula-b,
   .codex-effort-star,
   .codex-effort-glint,
   .codex-effort-thumb[data-ultra='true'],
@@ -649,4 +650,70 @@
   filter: none !important;
   transform: none !important;
   transition: opacity 120ms ease;
+}
+
+/* Docked Swarm Mission Control Drawer Entrance (iOS-like drawer curve, GPU transform/opacity only) */
+.swarm-pane {
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    transform 220ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+}
+
+@starting-style {
+  .swarm-pane {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+
+.swarm-summary-card,
+.swarm-thread-card,
+.swarm-worker-card,
+.swarm-board-msg {
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    transform 190ms var(--ease-out),
+    opacity 170ms var(--ease-out),
+    border-color 140ms ease;
+}
+
+@starting-style {
+  .swarm-summary-card,
+  .swarm-board-msg {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .theme-preset-card:hover:not([data-active='true']) {
+    transform: translateY(-1px);
+    border-color: var(--border-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-pane,
+  .swarm-summary-card,
+  .swarm-board-msg {
+    transform: none !important;
+    transition: opacity 120ms ease;
+  }
+  .status-orb {
+    animation: none !important;
+  }
+}
+
+[data-reduce-motion='true'] .swarm-pane,
+[data-reduce-motion='true'] .swarm-summary-card,
+[data-reduce-motion='true'] .swarm-board-msg {
+  transform: none !important;
+  transition: opacity 100ms ease;
+}
+
+[data-reduce-motion='true'] .status-orb {
+  animation: none !important;
 }

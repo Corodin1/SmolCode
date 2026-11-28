@@ -6,6 +6,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Network,
   PanelLeft,
   Plus,
   SquareTerminal,
@@ -29,10 +30,14 @@ interface TitlebarProps {
   theme: 'light' | 'dark';
   sidebarOpen: boolean;
   terminalOpen: boolean;
+  swarmOpen?: boolean;
+  swarmActiveCount?: number;
+  hasSwarm?: boolean;
   miniWindow: boolean;
   preferredEditor: PreferredEditor;
   onToggleSidebar: () => void;
   onToggleTerminal: () => void;
+  onToggleSwarm?: () => void;
   onToggleTheme: () => void;
   onToggleMiniWindow: () => void;
   onNewThread: () => void;
@@ -55,10 +60,14 @@ export function Titlebar({
   theme,
   sidebarOpen,
   terminalOpen,
+  swarmOpen = false,
+  swarmActiveCount = 0,
+  hasSwarm = false,
   miniWindow,
   preferredEditor,
   onToggleSidebar,
   onToggleTerminal,
+  onToggleSwarm,
   onToggleTheme,
   onToggleMiniWindow,
   onNewThread,
@@ -348,6 +357,34 @@ export function Titlebar({
             )}
           </button>
         </Tooltip>
+
+        {hasSwarm && onToggleSwarm && (
+          <Tooltip label="Toggle Swarm Mission Control">
+            <button
+              type="button"
+              className="codex-pill pressable hover-surface"
+              data-active={swarmOpen}
+              onClick={onToggleSwarm}
+              aria-label="Toggle Swarm Mission Control"
+              style={{
+                height: 26,
+                padding: '0 8px',
+                fontSize: 11.5,
+                borderColor: swarmOpen
+                  ? 'color-mix(in srgb, var(--accent-brand) 48%, var(--border-default))'
+                  : 'var(--border-subtle)',
+                background: swarmOpen ? 'var(--accent-brand-soft)' : 'transparent',
+                color: swarmOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
+              }}
+            >
+              <Network size={12.5} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
+              <span>Swarm</span>
+              {swarmActiveCount > 0 && (
+                <span className="status-orb" style={{ width: 6, height: 6 }} aria-hidden="true" />
+              )}
+            </button>
+          </Tooltip>
+        )}
 
         <Tooltip label="Toggle terminal" shortcut="Ctrl+J">
           <button

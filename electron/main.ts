@@ -7,9 +7,11 @@ import { AgentOrchestrator } from './agent/orchestrator';
 import { TreeSitterService } from './intel/tree-sitter-service';
 import { registerIpcHandlers } from './ipc/handlers';
 import { McpManager } from './mcp/mcp-manager';
+import { InferenceRouter } from './inference/router';
 import { OllamaClient } from './ollama/client';
 import { VramScheduler } from './ollama/vram-scheduler';
 import { SmolCodeStore } from './store/database';
+import { SecretsManager } from './store/secrets';
 import { SnapshotManager } from './store/snapshots';
 import { PtyManager } from './terminal/pty-manager';
 
@@ -116,7 +118,9 @@ void app.whenReady().then(() => {
   store = new SmolCodeStore(process.env.SMOLCODE_DB_PATH);
   const settings = store.getSettings();
   const snapshots = new SnapshotManager(store);
+  const secrets = new SecretsManager();
   const ollama = new OllamaClient(settings.ollamaBaseUrl);
+  const router = new InferenceRouter(ollama, store, secrets);
   const scheduler = new VramScheduler(ollama);
   const treeSitter = new TreeSitterService();
   const mcp = new McpManager();
@@ -128,6 +132,7 @@ void app.whenReady().then(() => {
     scheduler,
     treeSitter,
     mcp,
+    router,
   );
   orchestratorRef = orchestrator;
   automations = new AutomationRunner(store, orchestrator);
@@ -141,6 +146,7 @@ void app.whenReady().then(() => {
     store,
     snapshots,
     ollama,
+    router,
     scheduler,
     orchestrator,
     automations,

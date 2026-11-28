@@ -5,6 +5,13 @@ const api: SmolCodeApi = {
   getSettings: () => ipcRenderer.invoke('smolcode:get-settings'),
   updateSettings: (patch) => ipcRenderer.invoke('smolcode:update-settings', patch),
   listOllamaModels: () => ipcRenderer.invoke('smolcode:list-ollama-models'),
+  getProviderStatuses: () => ipcRenderer.invoke('smolcode:get-provider-statuses'),
+  setProviderApiKey: (provider, apiKey) =>
+    ipcRenderer.invoke('smolcode:set-provider-api-key', provider, apiKey),
+  clearProviderApiKey: (provider) =>
+    ipcRenderer.invoke('smolcode:clear-provider-api-key', provider),
+  fetchProviderModels: (provider) =>
+    ipcRenderer.invoke('smolcode:fetch-provider-models', provider),
   getVramStatus: () => ipcRenderer.invoke('smolcode:get-vram-status'),
   openInEditor: (targetPath, editor) =>
     ipcRenderer.invoke('smolcode:open-in-editor', targetPath, editor),
@@ -101,6 +108,17 @@ const api: SmolCodeApi = {
     ipcRenderer.invoke('smolcode:download-local-image-model', presetId),
   pickLocalImageFile: (kind) =>
     ipcRenderer.invoke('smolcode:pick-local-image-file', kind),
+
+  getSwarmWorktreeDiff: (threadId, turnId, workerId) =>
+    ipcRenderer.invoke('smolcode:get-swarm-worktree-diff', threadId, turnId, workerId),
+  mergeSwarmWorktree: (threadId, turnId, workerId) =>
+    ipcRenderer.invoke('smolcode:merge-swarm-worktree', threadId, turnId, workerId),
+  discardSwarmWorktree: (threadId, turnId, workerId) =>
+    ipcRenderer.invoke('smolcode:discard-swarm-worktree', threadId, turnId, workerId),
+  killSwarmWorker: (threadId, turnId, workerId) =>
+    ipcRenderer.invoke('smolcode:kill-swarm-worker', threadId, turnId, workerId),
+  postSwarmMessage: (input) =>
+    ipcRenderer.invoke('smolcode:post-swarm-message', input),
 
   onAgentEvent: (cb) => {
     const handler = (_ev: unknown, payload: AgentStreamEvent) => cb(payload);

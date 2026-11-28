@@ -146,6 +146,60 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE turns ADD COLUMN generated_images_json TEXT;
     `,
   },
+  {
+    version: 5,
+    sql: `
+      CREATE TABLE IF NOT EXISTS provider_secrets (
+        provider TEXT PRIMARY KEY,
+        encrypted_key TEXT NOT NULL,
+        masked_hint TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
+      );
+    `,
+  },
+  {
+    version: 6,
+    sql: `
+      CREATE TABLE IF NOT EXISTS repo_files (
+        project_id TEXT NOT NULL,
+        file_id INTEGER NOT NULL,
+        rel_path TEXT NOT NULL,
+        mtime_ms REAL NOT NULL,
+        content_hash TEXT NOT NULL,
+        line_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (project_id, file_id),
+        UNIQUE (project_id, rel_path)
+      );
+
+      CREATE TABLE IF NOT EXISTS repo_trigrams (
+        project_id TEXT NOT NULL,
+        trigram TEXT NOT NULL,
+        file_ids_json TEXT NOT NULL,
+        PRIMARY KEY (project_id, trigram)
+      );
+
+      CREATE TABLE IF NOT EXISTS symbol_refs (
+        project_id TEXT NOT NULL,
+        from_file TEXT NOT NULL,
+        from_symbol TEXT NOT NULL,
+        to_symbol TEXT NOT NULL,
+        to_file TEXT,
+        ref_kind TEXT NOT NULL,
+        line INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_symbol_refs_to
+        ON symbol_refs(project_id, to_symbol, to_file);
+      CREATE INDEX IF NOT EXISTS idx_symbol_refs_from
+        ON symbol_refs(project_id, from_file);
+    `,
+  },
+  {
+    version: 7,
+    sql: `
+      ALTER TABLE turns ADD COLUMN swarm_json TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildAppendOnlyPriorMessages,
   buildImmutableZoneAPrefix,
   buildNonToolFallbackGuide,
   buildStructuredTurnMemory,
@@ -206,5 +207,151 @@ describe('KV-cache context packer & error digest', () => {
     });
     expect(packedWithoutEffort.messages[0].content).toContain('Reasoning Mode: ULTRA');
     expect(packedWithoutEffort.messages[1].content).not.toContain('## Effort Policy');
+  });
+
+  it('preserves byte-identical append-only prior turn history for cross-turn KV cache hits', () => {
+    const turn1User: TurnRecord = {
+      id: 't1-u',
+      threadId: 'th-1',
+      role: 'user',
+      content: 'Fix parser bug',
+      createdAt: 1,
+    };
+    const turn1Assistant: TurnRecord = {
+      id: 't1-a',
+      threadId: 'th-1',
+      role: 'assistant',
+      content: 'Fixed null handling in parser.ts',
+      createdAt: 2,
+      toolCalls: [
+        {
+          id: 'tc-1',
+          toolName: 'patch_hashline',
+          summary: 'patch parser.ts',
+          argsPreview: '{"filePath":"src/parser.ts"}',
+          status: 'ok',
+          filePath: 'src/parser.ts',
+        },
+      ],
+    };
+    const turn2User: TurnRecord = {
+      id: 't2-u',
+      threadId: 'th-1',
+      role: 'user',
+      content: 'Add unit tests',
+      createdAt: 3,
+    };
+    const turn2Assistant: TurnRecord = {
+      id: 't2-a',
+      threadId: 'th-1',
+      role: 'assistant',
+      content: 'Added tests/parser.test.ts',
+      createdAt: 4,
+    };
+
+    const prefixTwoTurns = buildAppendOnlyPriorMessages([turn1User, turn1Assistant], 2000);
+    const prefixFourTurns = buildAppendOnlyPriorMessages(
+      [turn1User, turn1Assistant, turn2User, turn2Assistant],
+      2000,
+    );
+
+    expect(prefixTwoTurns).toHaveLength(2);
+    expect(prefixFourTurns).toHaveLength(4);
+    expect(prefixFourTurns[0]).toEqual(prefixTwoTurns[0]);
+    expect(prefixFourTurns[1].role).toBe(prefixTwoTurns[1].role);
+    expect(prefixFourTurns[1].content).toBe(prefixTwoTurns[1].content);
+    expect(prefixFourTurns[3].cacheControl).toBe('ephemeral');
+
+    // Plan and Question answers remain intact across turns even when turn content is empty
+    const planTurn: TurnRecord = {
+      id: 't3-a',
+      threadId: 'th-1',
+      role: 'assistant',
+      content: '',
+      createdAt: 5,
+      plan: {
+        id: 'p1',
+        title: 'Migration Plan',
+        summary: 'Zero-downtime rollout',
+        steps: [
+          { id: 'step-1', title: 'Add column', status: 'pending' },
+          { id: 'step-2', title: 'Backfill rows', status: 'pending' },
+        ],
+        approved: false,
+      },
+      questionPrompt: {
+        id: 'q1',
+        question: 'Primary database?',
+        options: [{ label: 'PostgreSQL' }],
+        allowCustom: false,
+        answer: ['PostgreSQL'],
+      },
+    };
+    const withPlan = buildAppendOnlyPriorMessages([turn1User, planTurn], 8000);
+    expect(withPlan).toHaveLength(2);
+    expect(withPlan[1].content).toContain('Migration Plan');
+    expect(withPlan[1].content).toContain('Backfill rows');
+    expect(withPlan[1].content).toContain('PostgreSQL');
+  });
+
+  it('accounts for toolDefs schemas and compacts oversized outputs even under 4 steps', () => {
+    const zoneA = buildImmutableZoneAPrefix({
+      agentsPrompt: 'Keep files small.',
+      repoSkeleton: 'src/a.ts [100L]',
+      toolDefs: AGENT_TOOLS,
+    });
+
+    const hugeRead = 'const line = 1234567890;\n'.repeat(500);
+    const steps: StepHistoryItem[] = [
+      {
+        id: 's1',
+        assistantContent: 'Reading large file',
+        toolCalls: [
+          {
+            name: 'read_range',
+            arguments: { filePath: 'src/huge.ts', startLine: 1, endLine: 500 },
+            result: hugeRead,
+            isReadOnlySlice: true,
+          },
+        ],
+      },
+      {
+        id: 's2',
+        assistantContent: 'Editing',
+        toolCalls: [
+          {
+            name: 'create_file',
+            arguments: { filePath: 'src/out.ts', content: 'export const x = 1;\n'.repeat(300) },
+            result: 'Created src/out.ts',
+          },
+        ],
+      },
+    ];
+
+    const packed = packThreeZoneContext({
+      immutableSystemPrompt: zoneA.systemPrompt,
+      prefixHash: zoneA.prefixHash,
+      prefixTokens: zoneA.prefixTokens,
+      toolDefs: AGENT_TOOLS,
+      reserveOutputTokens: 1024,
+      priorMessages: [
+        { role: 'user', content: 'Previous large turn '.repeat(120) },
+        { role: 'assistant', content: 'Previous summary '.repeat(120) },
+      ],
+      userPrompt: 'Now patch src/out.ts',
+      prefetchedContext: 'Prefetched slice '.repeat(200),
+      ledger: {
+        goal: 'Patch out.ts',
+        inspectedSymbols: ['src/huge.ts'],
+        modifiedFiles: ['src/out.ts'],
+        activeErrors: [],
+        verifiedChecks: [],
+      },
+      steps,
+      numCtx: 4096,
+    });
+
+    expect(packed.tokensSavedByFolding).toBeGreaterThan(500);
+    expect(packed.activeContextTokens).toBeLessThanOrEqual(4096);
   });
 });

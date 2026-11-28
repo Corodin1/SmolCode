@@ -7,10 +7,16 @@ import {
   type FSWatcher,
 } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { dirname, extname, join, posix, relative, resolve } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import type { SearchSuggestion } from '../../src/shared/types';
-import type { SmolCodeStore } from '../store/database';
+import type { SmolCodeStore, SymbolRefRow } from '../store/database';
 import type { AstSymbol, TreeSitterService } from './tree-sitter-service';
+import {
+  loadTsAliasConfig,
+  resolveModuleImport,
+  TrigramIndex,
+  type TsAliasConfig,
+} from './trigram-index';
 
 const SKIP_DIRS = new Set([
   '.git',
@@ -92,7 +98,7 @@ async function scanIndexableFilesAsync(
   currentDir = rootDir,
   acc: string[] = [],
 ): Promise<string[]> {
-  if (acc.length >= 2500) return acc;
+  if (acc.length >= 15_000) return acc;
   let entries;
   try {
     entries = await readdir(currentDir, { withFileTypes: true });
@@ -101,7 +107,7 @@ async function scanIndexableFilesAsync(
   }
 
   for (const entry of entries) {
-    if (acc.length >= 2500) break;
+    if (acc.length >= 15_000) break;
     if (SKIP_DIRS.has(entry.name)) continue;
     const fullPath = join(currentDir, entry.name);
     const rel = relative(rootDir, fullPath).replace(/\\/g, '/');
@@ -123,43 +129,29 @@ async function scanIndexableFilesAsync(
   return acc;
 }
 
-function resolveImportTarget(
-  fromRel: string,
-  specifier: string,
-  knownFiles: Set<string>,
-): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const fromDir = posix.dirname(fromRel);
-  const base = posix.normalize(posix.join(fromDir, specifier));
-  const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    `${base}.js`,
-    `${base}.jsx`,
-    `${base}.py`,
-    `${base}.rs`,
-    `${base}/index.ts`,
-    `${base}/index.tsx`,
-    `${base}/index.js`,
-  ];
-  for (const c of candidates) {
-    if (knownFiles.has(c)) return c;
-  }
-  return null;
-}
-
 export class RepoIndexer {
   private watchers = new Map<string, FSWatcher>();
   private dirtyPaths = new Map<string, Set<string>>();
   private structureVersions = new Map<string, number>();
   private indexCache = new Map<string, { index: RepoIndex; builtAt: number }>();
   private contentCache = new Map<string, { mtimeMs: number; lines: string[] }>();
+  private aliasConfigs = new Map<string, TsAliasConfig>();
+  readonly trigramIndex: TrigramIndex;
 
   constructor(
     private readonly treeSitter: TreeSitterService,
     private readonly store?: SmolCodeStore,
-  ) {}
+  ) {
+    this.trigramIndex = new TrigramIndex(store);
+  }
+
+  queryTrigramCandidates(projectId: string, query: string): string[] | null {
+    return this.trigramIndex.queryCandidates(projectId, query);
+  }
+
+  queryCallers(projectId: string, symbolName: string, limit = 25): SymbolRefRow[] {
+    return this.store ? this.store.querySymbolRefsTo(projectId, symbolName, limit) : [];
+  }
 
   getStructureVersion(workdir: string): number {
     return this.structureVersions.get(resolve(workdir)) ?? 0;
@@ -316,6 +308,22 @@ export class RepoIndexer {
             lineCount,
           });
           this.contentCache.set(`${root}::${dirtyRel}`, { mtimeMs: st.mtimeMs, lines });
+          this.trigramIndex.indexFile(projectId, dirtyRel, content, st.mtimeMs, lineCount);
+          if (this.store && parsed.references) {
+            this.store.replaceFileSymbolRefs(
+              projectId,
+              dirtyRel,
+              parsed.references.map((r) => ({
+                projectId,
+                fromFile: dirtyRel,
+                fromSymbol: r.fromSymbol,
+                toSymbol: r.toSymbol,
+                toFile: null,
+                refKind: r.refKind,
+                line: r.line,
+              })),
+            );
+          }
           this.store?.upsertAstCache({
             projectId,
             filePath: dirtyRel,
@@ -444,6 +452,28 @@ export class RepoIndexer {
             lineCount: item.lineCount,
           };
           files.set(item.relPath, entry);
+          this.trigramIndex.indexFile(
+            projectId,
+            item.relPath,
+            item.content,
+            item.mtimeMs,
+            item.lineCount,
+          );
+          if (this.store && parsed.references) {
+            this.store.replaceFileSymbolRefs(
+              projectId,
+              item.relPath,
+              parsed.references.map((r) => ({
+                projectId,
+                fromFile: item.relPath,
+                fromSymbol: r.fromSymbol,
+                toSymbol: r.toSymbol,
+                toFile: null,
+                refKind: r.refKind,
+                line: r.line,
+              })),
+            );
+          }
           this.store?.upsertAstCache({
             projectId,
             filePath: item.relPath,
@@ -460,6 +490,7 @@ export class RepoIndexer {
 
     dirtySet.delete('.');
     this.store?.deleteAstCacheMissing(projectId, existingSet);
+    this.trigramIndex.flushToStore(projectId);
 
     const builtIndex: RepoIndex = {
       projectId,
@@ -475,6 +506,11 @@ export class RepoIndexer {
 
   private rebuildAdjacency(index: RepoIndex): void {
     const existingSet = new Set(index.files.keys());
+    let aliasCfg = this.aliasConfigs.get(index.workdir);
+    if (!aliasCfg) {
+      aliasCfg = loadTsAliasConfig(index.workdir);
+      this.aliasConfigs.set(index.workdir, aliasCfg);
+    }
     index.adjacency.clear();
     index.reverseAdj.clear();
     for (const rel of existingSet) {
@@ -483,7 +519,7 @@ export class RepoIndexer {
     }
     for (const [rel, info] of index.files) {
       for (const imp of info.imports) {
-        const target = resolveImportTarget(rel, imp, existingSet);
+        const target = resolveModuleImport(rel, imp, existingSet, aliasCfg);
         if (target && target !== rel) {
           index.adjacency.get(rel)?.add(target);
           index.reverseAdj.get(target)?.add(rel);

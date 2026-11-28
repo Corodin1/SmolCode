@@ -18,8 +18,24 @@ export function EfficiencyPopover({
   const totalSaved = telemetry
     ? telemetry.tokensSavedByAst +
       telemetry.tokensSavedByHashline +
-      telemetry.tokensSavedByFolding
+      telemetry.tokensSavedByFolding +
+      (telemetry.tokensSavedByTrigram ?? 0)
     : 0;
+
+  const totalStageMs = telemetry
+    ? Math.max(
+        1,
+        telemetry.stageTimingsMs.prefetch +
+          telemetry.stageTimingsMs.scout +
+          telemetry.stageTimingsMs.think +
+          telemetry.stageTimingsMs.verify,
+      )
+    : 1;
+
+  const costLabel =
+    telemetry?.cacheStats && telemetry.cacheStats.estimatedCostUsd > 0
+      ? `$${telemetry.cacheStats.estimatedCostUsd.toFixed(4)}`
+      : '$0.00 (Local)';
 
   return (
     <FrostedSurface
@@ -32,7 +48,7 @@ export function EfficiencyPopover({
         position: 'absolute',
         bottom: 36,
         right: 0,
-        width: 310,
+        width: 340,
         padding: 14,
         zIndex: 'var(--z-popover)',
         '--transform-origin': 'bottom right',
@@ -47,7 +63,7 @@ export function EfficiencyPopover({
         }}
       >
         <span style={{ fontWeight: 600, fontSize: 12.5 }}>
-          Context & Inference Stats
+          Efficiency, Cache &amp; VRAM HUD
         </span>
         <button
           type="button"
@@ -76,31 +92,117 @@ export function EfficiencyPopover({
           style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>Active Context</span>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              Active Context {telemetry.adaptiveNumCtx ? '(Adaptive)' : ''}
+            </span>
             <span className="mono">
               {telemetry.activeContextTokens} / {telemetry.contextBudget}
             </span>
           </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span style={{ color: 'var(--text-secondary)' }}>KV Prefix Cache</span>
+            <span style={{ color: 'var(--text-secondary)' }}>
+              KV / Prompt Cache{' '}
+              {telemetry.cacheStats?.cacheSource === 'provider-reported' ? '(Verified)' : ''}
+            </span>
             <span className="mono" style={{ color: 'var(--accent-green)' }}>
-              {Math.round(telemetry.kvCacheHitRate * 100)}% ({telemetry.kvPrefixTokens} tok)
+              {Math.round(telemetry.kvCacheHitRate * 100)}% (
+              {telemetry.cacheStats?.cachedInputTokens
+                ? `${telemetry.cacheStats.cachedInputTokens} hit`
+                : `${telemetry.kvPrefixTokens} tok`}
+              )
             </span>
           </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ color: 'var(--text-secondary)' }}>Tokens Saved (AST/Hash/Fold)</span>
             <span className="mono">-{totalSaved}</span>
           </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ color: 'var(--text-secondary)' }}>Throughput / TTFT</span>
             <span className="mono">
               {telemetry.evalTokensPerSec} tok/s · {telemetry.promptEvalMs}ms
             </span>
           </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <span style={{ color: 'var(--text-secondary)' }}>Estimated Turn Cost</span>
+            <span className="mono">{costLabel}</span>
+          </div>
+
+          {/* Stage timing bar */}
+          <div style={{ marginTop: 4 }}>
+            <div
+              style={{
+                display: 'flex',
+                height: 5,
+                borderRadius: 999,
+                overflow: 'hidden',
+                background: 'var(--bg-surface)',
+              }}
+              aria-hidden="true"
+            >
+              <div
+                style={{
+                  width: `${(telemetry.stageTimingsMs.prefetch / totalStageMs) * 100}%`,
+                  background: 'var(--accent-green)',
+                }}
+              />
+              <div
+                style={{
+                  width: `${(telemetry.stageTimingsMs.scout / totalStageMs) * 100}%`,
+                  background: 'var(--accent-blue)',
+                }}
+              />
+              <div
+                style={{
+                  width: `${(telemetry.stageTimingsMs.think / totalStageMs) * 100}%`,
+                  background: 'var(--accent-brand)',
+                }}
+              />
+              <div
+                style={{
+                  width: `${(telemetry.stageTimingsMs.verify / totalStageMs) * 100}%`,
+                  background: 'var(--accent-amber)',
+                }}
+              />
+            </div>
+            <div
+              className="mono"
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                fontSize: 10,
+                color: 'var(--text-muted)',
+                marginTop: 4,
+              }}
+            >
+              <span>Prefetch {telemetry.stageTimingsMs.prefetch}ms</span>
+              <span>Scout {telemetry.stageTimingsMs.scout}ms</span>
+              <span>Think {telemetry.stageTimingsMs.think}ms</span>
+              <span>Verify {telemetry.stageTimingsMs.verify}ms</span>
+            </div>
+          </div>
+
+          {telemetry.vramSpillDetected && (
+            <div
+              style={{
+                marginTop: 2,
+                padding: '5px 8px',
+                borderRadius: 7,
+                background: 'var(--accent-amber-soft)',
+                color: 'var(--accent-amber)',
+                fontSize: 11,
+              }}
+            >
+              CPU layer spill detected — Adaptive num_ctx will tighten next turn.
+            </div>
+          )}
         </div>
       ) : (
         <p style={{ margin: '0 0 8px 0', fontSize: 12, color: 'var(--text-muted)' }}>
-          Send a prompt to inspect active context usage, KV cache hit rate, and speed.
+          Send a prompt to inspect active context usage, verified cache hit rate, and speed.
         </p>
       )}
 

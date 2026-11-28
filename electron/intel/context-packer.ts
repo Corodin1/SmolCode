@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { EffortLevel, TurnRecord, WorkingMemoryLedger } from '../../src/shared/types';
+import type {
+  EffortLevel,
+  ToolSystemMode,
+  TurnRecord,
+  WorkingMemoryLedger,
+} from '../../src/shared/types';
 import type { OllamaChatMessage, OllamaToolDef } from '../ollama/client';
 import { formatEffortSystemDirective } from '../ollama/effort-profiles';
 import { digestCommandOutput } from './error-digest';
@@ -8,10 +13,14 @@ export interface StepHistoryItem {
   id: string;
   assistantContent: string;
   assistantThinking?: string;
+  reasoningContent?: string;
+  followUpUserPrompt?: string;
   toolCalls: Array<{
+    callId?: string;
     name: string;
     arguments: Record<string, unknown>;
     result: string;
+    thoughtSignature?: string;
     isReadOnlySlice?: boolean;
     isCommandOutput?: boolean;
     exitCode?: number;
@@ -28,7 +37,29 @@ export interface PackedContextResult {
 }
 
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+  if (!text) return 0;
+  // Code/JSON/symbols tokenize denser (~3.1 chars/token) than plain English prose (~4 chars/token)
+  return Math.ceil(text.length / 3.2);
+}
+
+export function estimateMessageTokens(m: OllamaChatMessage): number {
+  let tokens = 10 + estimateTokens(m.content || '');
+  if (m.reasoning_content) {
+    tokens += estimateTokens(m.reasoning_content);
+  }
+  if (m.tool_calls && m.tool_calls.length > 0) {
+    for (const tc of m.tool_calls) {
+      const argsStr =
+        typeof tc.function.arguments === 'string'
+          ? tc.function.arguments
+          : JSON.stringify(tc.function.arguments ?? {});
+      tokens += 12 + estimateTokens(tc.function.name) + estimateTokens(argsStr);
+    }
+  }
+  if (m.images && m.images.length > 0) {
+    tokens += m.images.length * 768;
+  }
+  return tokens;
 }
 
 export function buildNonToolFallbackGuide(toolDefs: OllamaToolDef[]): string {
@@ -59,33 +90,63 @@ export function buildImmutableZoneAPrefix(params: {
   effort?: EffortLevel;
   nonToolFallbackGuide?: string;
   skillCatalog?: string;
+  toolSystem?: ToolSystemMode;
+  codemodeGuide?: string;
+  compactTier?: boolean;
 }): { systemPrompt: string; prefixHash: string; prefixTokens: number } {
   const interactionMode = params.interactionMode ?? 'build';
   const isPlan = interactionMode === 'plan';
+  const isCodemode = params.toolSystem === 'codemode';
   const effortDirective = formatEffortSystemDirective(
     params.effort ?? 'medium',
     interactionMode,
   );
   const osShellRule =
     process.platform === 'win32'
-      ? `- Host OS: Windows (run_command uses cmd.exe, NOT bash — never run sleep, cat, head, tail, grep, ls, or rm; use read_range/repo_search/delete_file tools, or Windows/Python commands like timeout /t, type, findstr, dir, python).`
-      : `- Host OS: ${process.platform} (run_command runs a POSIX shell).`;
-  const parts = [
-    `You are SmolCode, an autonomous local coding agent.`,
-    `Rules:`,
-    osShellRule,
-    `- Act directly on Prefetched Context Slices without redundant re-reads.`,
-    `- Use read_symbol / read_range before editing; use list_dir / find_files for layout or non-code files.`,
-    `- If Available Skills lists a matching skill, call read_skill(name) first.`,
-    isPlan
-      ? `- PLAN MODE (read-only): Explore without modifying files, clarify ambiguity with request_user_input, and call propose_plan before finish_turn.`
-      : `- Prefer <file_write path="...">...</file_write>, <replace_symbol path="..." symbol="...">...</replace_symbol>, or <replace_range path="..." start="..." end="...">...</replace_range> with complete raw code (no "... existing code ..." placeholders) for new files or multi-line edits. Prefer patch_hashline (exact line:hash anchors) for small 1-3 line fixes; reserve patch_file for short unique blocks. Syntax is auto-checked.`,
-    !isPlan
-      ? `- When following an approved plan, update steps via update_plan_step.`
-      : '',
-    `- Verify changes when appropriate, then call finish_turn.`,
-    `\n## Reasoning & Engineering Mode\n${effortDirective}`,
-  ].filter(Boolean);
+      ? isCodemode
+        ? `- Host OS: Windows (smolcode.shell.run uses cmd.exe, NOT bash — never run sleep, cat, head, tail, grep, ls, or rm; use smolcode.fs.* or Windows/Python commands).`
+        : `- Host OS: Windows (run_command uses cmd.exe, NOT bash — never run sleep, cat, head, tail, grep, ls, or rm; use read_range/repo_search/delete_file tools, or Windows/Python commands like timeout /t, type, findstr, dir, python).`
+      : `- Host OS: ${process.platform} (${isCodemode ? 'smolcode.shell.run' : 'run_command'} runs a POSIX shell).`;
+  const parts = params.compactTier
+    ? [
+        `You are SmolCode, an autonomous coding agent.`,
+        osShellRule,
+        `- Use Prefetched Context Slices directly; never re-read unchanged slices.`,
+        isPlan
+          ? `- PLAN MODE (read-only): Inspect, clarify if needed, call propose_plan, then finish_turn.`
+          : isCodemode
+            ? `- Batch reads/edits/checks in \`execute_code\` via \`smolcode.*\`. Verify then finish_turn.`
+            : `- Edit via patch_hashline (line:hash anchors) or <file_write>/<replace_symbol>. Verify then finish_turn.`,
+        `\n## Mode\n${effortDirective}`,
+      ]
+    : [
+        `You are SmolCode, an autonomous coding agent.`,
+        `Rules:`,
+        osShellRule,
+        `- Act directly on Prefetched Context Slices without redundant re-reads.`,
+        isCodemode
+          ? `- Use \`execute_code\` to compose multiple \`smolcode.fs.*\`, \`smolcode.intel.*\`, \`smolcode.shell.run\`, \`smolcode.skills.read\`, and \`smolcode.mcp.call\` operations in a single script round-trip.`
+          : `- Use read_symbol / read_range before editing; use list_dir / find_files for layout or non-code files.`,
+        isCodemode
+          ? `- If Available Skills lists a matching skill, call \`await smolcode.skills.read(name)\` inside \`execute_code\`.`
+          : `- If Available Skills lists a matching skill, call read_skill(name) first.`,
+        isPlan
+          ? `- PLAN MODE (read-only): Explore without modifying files. When interviewing/grilling the user or resolving open design choices, ALWAYS call request_user_input (never plain text questions). When the plan is ready, ALWAYS call propose_plan({ title, summary, steps }) so the user gets the interactive approval button before calling finish_turn.`
+          : isCodemode
+            ? `- Inside \`execute_code\`, read target ranges/symbols before editing with \`smolcode.fs.patchHashline\` (exact line:hash anchors), \`smolcode.fs.patchFile\`, or \`smolcode.fs.createFile\`. Syntax & diagnostics are auto-checked.`
+            : `- Prefer <file_write path="...">...</file_write>, <replace_symbol path="..." symbol="...">...</replace_symbol>, or <replace_range path="..." start="..." end="...">...</replace_range> with complete raw code (no "... existing code ..." placeholders) for new files or multi-line edits. Prefer patch_hashline (exact line:hash anchors) for small 1-3 line fixes; reserve patch_file for short unique blocks. Syntax & diagnostics are auto-checked.`,
+        !isPlan && !isCodemode
+          ? `- When following an approved plan, update steps via update_plan_step.`
+          : !isPlan && isCodemode
+            ? `- When following an approved plan, update steps via \`update_plan_step\` or \`smolcode.plan.updateStep\`.`
+            : '',
+        `- Verify changes when appropriate, then call finish_turn.`,
+        `\n## Reasoning & Engineering Mode\n${effortDirective}`,
+      ].filter(Boolean);
+
+  if (params.codemodeGuide?.trim()) {
+    parts.push(`\n${params.codemodeGuide.trim()}`);
+  }
 
   if (params.agentsPrompt.trim()) {
     parts.push(`\n## Project Instructions (AGENTS.md)\n${params.agentsPrompt.trim()}`);
@@ -193,10 +254,96 @@ export function formatLedgerBlock(ledger: WorkingMemoryLedger): string {
   return lines.join('\n');
 }
 
+/**
+ * Builds deterministic, append-only cross-turn message history (stable across Turn 1..N)
+ * so both local llama.cpp/Ollama KV slots and cloud prompt caches hit across turns.
+ */
+export function buildAppendOnlyPriorMessages(
+  priorTurns: TurnRecord[],
+  tokenBudget = 1600,
+): OllamaChatMessage[] {
+  if (priorTurns.length === 0) return [];
+  const maxUserChars = tokenBudget >= 8000 ? 3200 : 1200;
+  const maxAssistantChars = tokenBudget >= 8000 ? 4800 : 1400;
+  const selected: TurnRecord[] = [];
+  let usedTokens = 0;
+
+  // Walk newest-to-oldest; stop once budget is exceeded, keeping full selected turns verbatim
+  for (let i = priorTurns.length - 1; i >= 0; i--) {
+    const t = priorTurns[i];
+    const body = t.content.trim();
+    if (!body && !t.ledger && !t.plan && !t.questionPrompt) continue;
+    const est =
+      estimateTokens(body.slice(0, t.role === 'user' ? maxUserChars : maxAssistantChars)) +
+      (t.ledger ? 90 : 0) +
+      (t.plan ? 140 + t.plan.steps.length * 16 : 0) +
+      (t.questionPrompt ? 80 : 0);
+    if (usedTokens + est > tokenBudget && selected.length > 0) break;
+    selected.unshift(t);
+    usedTokens += est;
+  }
+
+  const out: OllamaChatMessage[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    const t = selected[i];
+    const isLastPrior = i === selected.length - 1;
+    if (t.role === 'user') {
+      const text = t.content.trim();
+      if (!text) continue;
+      out.push({
+        role: 'user',
+        content: text.slice(0, maxUserChars),
+      });
+    } else {
+      const summaryParts: string[] = [];
+      if (t.ledger?.modifiedFiles.length) {
+        summaryParts.push(`[Modified: ${t.ledger.modifiedFiles.join(', ')}]`);
+      }
+      if (t.questionPrompt) {
+        const qaLines: string[] = [];
+        if (t.questionPrompt.questions?.length && t.questionPrompt.answersByQuestion) {
+          for (const q of t.questionPrompt.questions) {
+            const ans = t.questionPrompt.answersByQuestion[q.id];
+            if (ans?.length) qaLines.push(`Q: ${q.question} -> A: ${ans.join(', ')}`);
+          }
+        } else if (t.questionPrompt.answer?.length) {
+          qaLines.push(
+            `Q: ${t.questionPrompt.question} -> A: ${t.questionPrompt.answer.join(', ')}`,
+          );
+        }
+        if (qaLines.length > 0) {
+          summaryParts.push(`[User Answers]\n${qaLines.join('\n')}`);
+        }
+      }
+      if (t.plan) {
+        const planHeader = `[Plan "${t.plan.title}" (${t.plan.approved ? 'approved' : 'proposed'})]`;
+        const stepLines = t.plan.steps.map((s) => `- [${s.status}] ${s.id}: ${s.title}`);
+        summaryParts.push(
+          [planHeader, t.plan.summary, ...stepLines].filter(Boolean).join('\n'),
+        );
+      }
+      if (t.content.trim()) {
+        summaryParts.push(t.content.trim().slice(0, maxAssistantChars));
+      }
+      if (summaryParts.length > 0) {
+        out.push({
+          role: 'assistant',
+          content: summaryParts.join('\n\n'),
+          ...(isLastPrior ? { cacheControl: 'ephemeral' as const } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
 export function packThreeZoneContext(params: {
   immutableSystemPrompt: string;
   prefixHash: string;
   prefixTokens: number;
+  toolDefs?: OllamaToolDef[];
+  reserveOutputTokens?: number;
+  priorMessages?: OllamaChatMessage[];
   userPrompt: string;
   prefetchedContext: string;
   images?: string[];
@@ -209,55 +356,85 @@ export function packThreeZoneContext(params: {
   const effortBlock = params.effortGuidance?.trim()
     ? `\n## Effort Policy\n${params.effortGuidance.trim()}`
     : '';
-  const baseMessages: OllamaChatMessage[] = [
+  const priorMsgs = [...(params.priorMessages ?? [])];
+  const toolSchemaTokens = params.toolDefs
+    ? estimateTokens(JSON.stringify(params.toolDefs))
+    : 0;
+  const reserveOutputTokens = Math.max(
+    0,
+    Math.min(params.reserveOutputTokens ?? 0, Math.floor(params.numCtx * 0.38)),
+  );
+  const effectivePromptBudget = Math.max(
+    1024,
+    params.numCtx - reserveOutputTokens - toolSchemaTokens,
+  );
+  const softBudget = Math.floor(effectivePromptBudget * 0.74);
+  const hardBudget = Math.floor(effectivePromptBudget * 0.90);
+
+  const buildSeedContent = (prefetched: string): string =>
+    [
+      params.userPrompt,
+      prefetched ? `\n## Prefetched Context Slices\n${prefetched}` : '',
+      effortBlock,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  let activePrefetched = params.prefetchedContext;
+  // Cap prefetched context on very tight local windows before building steps
+  const maxPrefetchTokens = Math.max(400, Math.floor(effectivePromptBudget * 0.32));
+  if (activePrefetched && estimateTokens(activePrefetched) > maxPrefetchTokens) {
+    const maxChars = maxPrefetchTokens * 3;
+    activePrefetched = `${activePrefetched.slice(0, maxChars)}\n...[prefetched slices trimmed to preserve local context budget]`;
+  }
+
+  const buildBaseMessages = (priors: OllamaChatMessage[], prefetched: string): OllamaChatMessage[] => [
     // ZONE A: Immutable KV-cache-locked system prefix
     {
       role: 'system',
       content: params.immutableSystemPrompt,
+      cacheControl: 'ephemeral',
     },
+    // ZONE A2: Append-only stable prior turn history (cross-turn KV prefix continuity)
+    ...priors,
     // Turn seed (kept strictly invariant within the turn; steering appends at tail)
     {
       role: 'user',
-      content: [
-        params.userPrompt,
-        params.prefetchedContext
-          ? `\n## Prefetched Context Slices\n${params.prefetchedContext}`
-          : '',
-        effortBlock,
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      content: buildSeedContent(prefetched),
       ...(params.images && params.images.length > 0 ? { images: params.images } : {}),
     },
   ];
 
+  const baseMessages = buildBaseMessages(priorMsgs, activePrefetched);
+
   // Estimate raw append-only token footprint first so we NEVER break Ollama's
   // prefix KV cache prematurely while under the soft VRAM watermark.
-  const softBudget = Math.floor(params.numCtx * 0.70);
-  const hardBudget = Math.floor(params.numCtx * 0.82);
-
-  let rawTokens =
-    params.prefixTokens +
-    estimateTokens(baseMessages[1].content);
+  let rawTokens = baseMessages.reduce((acc, m) => acc + estimateMessageTokens(m), 0);
   for (const step of params.steps) {
-    rawTokens += estimateTokens(step.assistantContent);
+    rawTokens += 16 + estimateTokens(step.assistantContent);
+    if (step.reasoningContent) rawTokens += estimateTokens(step.reasoningContent);
     for (const tc of step.toolCalls) {
-      rawTokens += estimateTokens(tc.result) + 24;
+      rawTokens +=
+        24 +
+        estimateTokens(tc.result) +
+        estimateTokens(JSON.stringify(tc.arguments ?? {}));
     }
   }
   for (const note of params.steeringNotes ?? []) {
     rawTokens += estimateTokens(note) + 16;
   }
 
-  // Only fold once context exceeds softBudget; fold in 4-step epochs so subsequent
-  // steps remain strictly append-only until the next epoch boundary.
-  const needsCompaction = rawTokens > softBudget && params.steps.length >= 4;
+  // Fold once context exceeds softBudget (even for <4 steps if a single file/command was large);
+  // for >=4 steps fold in 4-step epochs so subsequent steps remain strictly append-only.
+  const needsCompaction = rawTokens > softBudget && params.steps.length >= 2;
   const foldUntilStep = needsCompaction
-    ? Math.max(
-        0,
-        Math.floor(Math.max(0, params.steps.length - 2) / 4) * 4 ||
-          Math.max(0, params.steps.length - 3),
-      )
+    ? params.steps.length >= 4
+      ? Math.max(
+          0,
+          Math.floor(Math.max(0, params.steps.length - 2) / 4) * 4 ||
+            Math.max(0, params.steps.length - 3),
+        )
+      : Math.max(1, params.steps.length - 1)
     : 0;
 
   let tokensSavedByFolding = 0;
@@ -267,20 +444,27 @@ export function packThreeZoneContext(params: {
   for (let i = 0; i < params.steps.length; i++) {
     const step = params.steps[i];
     const isFoldedEpoch = i < foldUntilStep;
+    const stepToolPairs = step.toolCalls.map((tc, tcIdx) => ({
+      tc,
+      effectiveCallId: tc.callId || `call_${step.id.slice(0, 8)}_${tcIdx}`,
+    }));
 
     messages.push({
       role: 'assistant',
       content: step.assistantContent,
-      ...(step.toolCalls.length > 0
+      ...(step.reasoningContent !== undefined ? { reasoning_content: step.reasoningContent } : {}),
+      ...(stepToolPairs.length > 0
         ? {
-            tool_calls: step.toolCalls.map((tc) => ({
+            tool_calls: stepToolPairs.map(({ tc, effectiveCallId }) => ({
+              id: effectiveCallId,
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               function: { name: tc.name, arguments: tc.arguments },
             })),
           }
         : {}),
     });
 
-    for (const tc of step.toolCalls) {
+    for (const { tc, effectiveCallId } of stepToolPairs) {
       let resultContent = tc.result;
 
       if (isFoldedEpoch && tc.isReadOnlySlice && resultContent.length > 260) {
@@ -293,11 +477,11 @@ export function packThreeZoneContext(params: {
         );
         resultContent = folded;
         foldedReadCalls.push({ stepId: step.id, name: tc.name, arguments: tc.arguments });
-      } else if (tc.isCommandOutput && resultContent.length > 2400) {
+      } else if (tc.isCommandOutput && resultContent.length > 2000) {
         const digested = digestCommandOutput(
           resultContent,
           tc.exitCode ?? 0,
-          isFoldedEpoch ? 900 : 2200,
+          isFoldedEpoch ? 900 : 1800,
         );
         tokensSavedByFolding += digested.savedTokensApprox;
         resultContent = digested.text;
@@ -306,7 +490,15 @@ export function packThreeZoneContext(params: {
       messages.push({
         role: 'tool',
         tool_name: tc.name,
+        tool_call_id: effectiveCallId,
         content: resultContent,
+      });
+    }
+
+    if (step.followUpUserPrompt) {
+      messages.push({
+        role: 'user',
+        content: step.followUpUserPrompt,
       });
     }
 
@@ -328,20 +520,145 @@ export function packThreeZoneContext(params: {
     });
   }
 
-  // Hard VRAM context budget trim if still above 82% of numCtx
-  let totalTokens = messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
+  // Progressive multi-stage budget enforcement so local models never overflow num_ctx
+  const computeTotal = () =>
+    messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+  let totalTokens = computeTotal();
+  const seedMsgCount = baseMessages.length;
 
+  // Stage 1: Trim older tool results before the final 4 messages
   if (totalTokens > hardBudget) {
-    for (let i = 2; i < messages.length - 3 && totalTokens > hardBudget; i++) {
+    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 4);
+    for (let i = seedMsgCount; i < safeTrimLimit && totalTokens > hardBudget; i++) {
       if (messages[i].role === 'tool' && messages[i].content.length > 260) {
-        const oldLen = messages[i].content.length;
+        const prevTokens = estimateMessageTokens(messages[i]);
         messages[i] = {
           ...messages[i],
-          content: `${messages[i].content.slice(0, 200)}\n...[trimmed to preserve VRAM KV budget]`,
+          content: `${messages[i].content.slice(0, 200)}\n...[trimmed to preserve local context budget]`,
         };
-        const deltaTokens = Math.max(0, Math.round((oldLen - messages[i].content.length) / 4));
+        const deltaTokens = Math.max(0, prevTokens - estimateMessageTokens(messages[i]));
         tokensSavedByFolding += deltaTokens;
         totalTokens -= deltaTokens;
+      }
+    }
+  }
+
+  // Stage 2: Compact bulky tool_call arguments (e.g., file_write / execute_code scripts) & reasoning in assistant messages
+  // (First pass: older steps; second pass if still over budget: already-executed completed steps including latest)
+  const compactAssistantStep = (idx: number) => {
+    const m = messages[idx];
+    if (m.role !== 'assistant') return;
+    let changed = false;
+    const prevTokens = estimateMessageTokens(m);
+    let nextContent = m.content;
+    let nextReasoning = m.reasoning_content;
+    let nextToolCalls = m.tool_calls;
+    if (nextReasoning && nextReasoning.length > 400) {
+      nextReasoning = `${nextReasoning.slice(0, 200)}...[compacted]`;
+      changed = true;
+    }
+    if (nextContent.length > 600) {
+      nextContent = `${nextContent.slice(0, 300)}...[compacted]`;
+      changed = true;
+    }
+    if (nextToolCalls && nextToolCalls.length > 0) {
+      nextToolCalls = nextToolCalls.map((tc) => {
+        if (typeof tc.function.arguments === 'string') {
+          return tc.function.arguments.length > 500
+            ? {
+                ...tc,
+                function: {
+                  ...tc.function,
+                  arguments: '{"_compacted":"step payload omitted"}',
+                },
+              }
+            : tc;
+        }
+        const argCopy: Record<string, unknown> = { ...tc.function.arguments };
+        let argModified = false;
+        for (const k of ['content', 'code', 'newText', 'oldText', 'replacement']) {
+          if (typeof argCopy[k] === 'string' && (argCopy[k] as string).length > 300) {
+            argCopy[k] = `${(argCopy[k] as string).slice(0, 100)}...[omitted]`;
+            argModified = true;
+          }
+        }
+        return argModified
+          ? { ...tc, function: { ...tc.function, arguments: argCopy } }
+          : tc;
+      });
+      changed = true;
+    }
+    if (changed) {
+      messages[idx] = {
+        ...m,
+        content: nextContent,
+        ...(nextReasoning !== undefined ? { reasoning_content: nextReasoning } : {}),
+        ...(nextToolCalls ? { tool_calls: nextToolCalls } : {}),
+      };
+      const delta = Math.max(0, prevTokens - estimateMessageTokens(messages[idx]));
+      tokensSavedByFolding += delta;
+      totalTokens -= delta;
+    }
+  };
+
+  if (totalTokens > hardBudget) {
+    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 3);
+    for (let i = seedMsgCount; i < safeTrimLimit && totalTokens > hardBudget; i++) {
+      compactAssistantStep(i);
+    }
+  }
+
+  // Stage 3: Drop oldest cross-turn priorMessages (indices 1 .. seedMsgCount-2) if still over budget
+  if (totalTokens > hardBudget && priorMsgs.length > 0) {
+    for (let dropIdx = 1; dropIdx < seedMsgCount - 1 && totalTokens > hardBudget; dropIdx++) {
+      const removed = messages[dropIdx];
+      const prevTokens = estimateMessageTokens(removed);
+      if (prevTokens > 12) {
+        messages[dropIdx] = {
+          ...removed,
+          content: '',
+        };
+        const delta = Math.max(0, prevTokens - estimateMessageTokens(messages[dropIdx]));
+        tokensSavedByFolding += delta;
+        totalTokens -= delta;
+      }
+    }
+  }
+
+  // Stage 4: Trim prefetched slices in the turn seed message if still over budget
+  if (totalTokens > hardBudget && activePrefetched) {
+    const seedIdx = seedMsgCount - 1;
+    const prevTokens = estimateMessageTokens(messages[seedIdx]);
+    messages[seedIdx] = {
+      ...messages[seedIdx],
+      content: buildSeedContent('[Prefetched slices trimmed to fit local context window; call read_range/repo_search as needed.]'),
+    };
+    const delta = Math.max(0, prevTokens - estimateMessageTokens(messages[seedIdx]));
+    tokensSavedByFolding += delta;
+    totalTokens -= delta;
+  }
+
+  // Stage 5: Last-resort clamp on even the newest completed assistant tool_calls & tool outputs
+  if (totalTokens > hardBudget) {
+    for (let i = seedMsgCount; i < messages.length && totalTokens > hardBudget; i++) {
+      compactAssistantStep(i);
+    }
+  }
+  if (totalTokens > hardBudget) {
+    for (let i = seedMsgCount; i < messages.length && totalTokens > hardBudget; i++) {
+      if (messages[i].role === 'tool' && messages[i].content.length > 400) {
+        const excessChars = Math.max(200, (totalTokens - hardBudget) * 3 + 200);
+        const keepLen = Math.max(260, messages[i].content.length - excessChars);
+        if (keepLen < messages[i].content.length) {
+          const prevTokens = estimateMessageTokens(messages[i]);
+          messages[i] = {
+            ...messages[i],
+            content: `${messages[i].content.slice(0, keepLen)}\n...[truncated to fit local num_ctx; read smaller ranges via read_range]`,
+          };
+          const delta = Math.max(0, prevTokens - estimateMessageTokens(messages[i]));
+          tokensSavedByFolding += delta;
+          totalTokens -= delta;
+        }
       }
     }
   }
@@ -350,7 +667,7 @@ export function packThreeZoneContext(params: {
     messages,
     kvPrefixHash: params.prefixHash,
     kvPrefixTokens: params.prefixTokens,
-    activeContextTokens: totalTokens,
+    activeContextTokens: totalTokens + toolSchemaTokens,
     tokensSavedByFolding,
     foldedReadCalls,
   };

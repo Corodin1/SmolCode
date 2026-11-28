@@ -1,5 +1,6 @@
-import type { InteractionMode, McpServerConfig } from '../../src/shared/types';
+import type { InteractionMode, McpServerConfig, ToolSystemMode } from '../../src/shared/types';
 import type { OllamaToolDef } from '../ollama/client';
+import { EXECUTE_CODE_TOOL } from './codemode-executor';
 
 export const CORE_READ_ONLY_TOOLS: OllamaToolDef[] = [
   {
@@ -224,6 +225,22 @@ export const MUTATING_TOOLS: OllamaToolDef[] = [
   {
     type: 'function',
     function: {
+      name: 'copy_file',
+      description: 'Copy and paste a file or directory inside the active workspace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fromPath: { type: 'string' },
+          toPath: { type: 'string' },
+          overwrite: { type: 'boolean' },
+        },
+        required: ['fromPath', 'toPath'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'run_command',
       description:
         process.platform === 'win32'
@@ -403,6 +420,129 @@ export const UPDATE_PLAN_STEP_TOOL: OllamaToolDef = {
   },
 };
 
+export const SPAWN_SUBAGENT_TOOL: OllamaToolDef = {
+  type: 'function',
+  function: {
+    name: 'spawn_subagent',
+    description:
+      'Delegate focused read-only codebase scouting or verification to an isolated subagent (runs on fast scout/verify model).',
+    parameters: {
+      type: 'object',
+      properties: {
+        role: { type: 'string', enum: ['scout', 'verifier'] },
+        task: { type: 'string', description: 'Concrete research or verification question.' },
+      },
+      required: ['role', 'task'],
+    },
+  },
+};
+
+export const SWARM_TOOLS: OllamaToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_init',
+      description:
+        'Initialize or update the Antigravity-style Swarm Mission Control plan (goal, outcome threads, and worker task summary).',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short 3-6 word swarm title.' },
+          goalTitle: { type: 'string', description: '4-8 word goal headline.' },
+          goalLine: { type: 'string', description: 'Concise 1-sentence objective.' },
+          threads: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                goal: { type: 'string' },
+                workerNames: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['id', 'title', 'goal', 'workerNames'],
+            },
+          },
+          tasks: { type: 'object', description: 'Optional map of workerName -> short task label.' },
+        },
+        required: ['goalTitle', 'goalLine'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_spawn_worker',
+      description:
+        'Spawn one or more parallel Swarm workers (or sharded workers via tasks[]). Use workspace="worktree" for parallel coders and workspace="shared" for scouts/researchers/verifiers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Lowercase worker roster name (e.g. "api-coder", "auditor").' },
+          role: { type: 'string', enum: ['scout', 'researcher', 'coder', 'verifier', 'reviewer'] },
+          brief: { type: 'string', description: 'Self-contained assignment: what the worker owns and what done looks like.' },
+          workspace: { type: 'string', enum: ['worktree', 'shared'], description: 'Use "worktree" for file editors, "shared" for read-only/verifiers.' },
+          threadGroupId: { type: 'string', description: 'Optional thread id from swarm_init.' },
+          tasks: { type: 'array', items: { type: 'string' }, description: 'Optional per-worker slice descriptions to spawn <name>-1..<name>-n.' },
+          wait: { type: 'boolean', description: 'If true, wait for spawned worker(s) to finish before returning.' },
+        },
+        required: ['name', 'role', 'brief'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_post_message',
+      description: 'Post a message onto the Shared Swarm Board (@worker-name, @all, or @coordinator).',
+      parameters: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Recipient handle like "@api-coder" or "@all".' },
+          kind: { type: 'string', enum: ['brief', 'update', 'question', 'blocker', 'result'] },
+          content: { type: 'string' },
+        },
+        required: ['to', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_wait',
+      description: 'Wait for active Swarm workers (or specific workerNames[]) to finish and collect their summaries & modified files.',
+      parameters: {
+        type: 'object',
+        properties: {
+          workerNames: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_status',
+      description: 'Inspect current Swarm worker statuses and recent Shared Board posts without blocking.',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'swarm_kill_worker',
+      description: 'Stop an active Swarm worker and clean up its worktree.',
+      parameters: {
+        type: 'object',
+        properties: {
+          worker: { type: 'string', description: 'Worker name or ID.' },
+        },
+        required: ['worker'],
+      },
+    },
+  },
+];
+
 export const FINISH_TOOL: OllamaToolDef = {
   type: 'function',
   function: {
@@ -436,8 +576,37 @@ export function buildToolListForThread(
     userPrompt?: string;
     hasSkillChips?: boolean;
     hasImageGenSkill?: boolean;
+    toolSystem?: ToolSystemMode;
+    compactTier?: boolean;
+    enableSubagents?: boolean;
   },
 ): OllamaToolDef[] {
+  const requestInputTool = PLANNING_TOOLS.find(
+    (t) => t.function.name === 'request_user_input',
+  );
+  const promptLowerForPlan = (options?.userPrompt ?? '').toLowerCase();
+  const wantsExplicitPlan =
+    /\b(make a plan|create a plan|propose a plan|draft a plan|plan before|grill me)\b/i.test(
+      promptLowerForPlan,
+    );
+
+  if (options?.toolSystem === 'codemode') {
+    return interactionMode === 'plan'
+      ? [
+          EXECUTE_CODE_TOOL,
+          ...PLANNING_TOOLS,
+          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          FINISH_TOOL,
+        ]
+      : [
+          EXECUTE_CODE_TOOL,
+          ...(wantsExplicitPlan ? PLANNING_TOOLS : requestInputTool ? [requestInputTool] : []),
+          ...(options?.hasActivePlan ? [UPDATE_PLAN_STEP_TOOL] : []),
+          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          FINISH_TOOL,
+        ];
+  }
+
   const readOnly =
     options?.webLookupEnabled === false ? CORE_READ_ONLY_TOOLS : READ_ONLY_TOOLS;
 
@@ -447,7 +616,9 @@ export function buildToolListForThread(
     /\b(skill|skills|save_skill|skill-creator)\b/i.test(promptLower);
   const wantsFileOps =
     !options?.userPrompt ||
-    /\b(delete|remove|unlink|move|rename|cleanup|clean up)\b/i.test(promptLower);
+    /\b(delete|remove|unlink|move|rename|copy|paste|duplicate|clone|backup|cleanup|clean up)\b/i.test(
+      promptLower,
+    );
   const wantsImageGen =
     Boolean(options?.hasImageGenSkill) ||
     /\bimage[-_\s]?gen\b/i.test(promptLower) ||
@@ -458,24 +629,27 @@ export function buildToolListForThread(
   const scopedMutating = MUTATING_TOOLS.filter((t) => {
     const name = t.function.name;
     if (name === 'save_skill') return wantsSkill;
-    if (name === 'delete_file' || name === 'move_file') return wantsFileOps;
+    if (name === 'delete_file' || name === 'move_file' || name === 'copy_file') {
+      return wantsFileOps;
+    }
     if (name === 'generate_image') return wantsImageGen;
     return true;
   });
 
-  // In Build mode, exclude propose_plan so 4B-9B models never propose plans instead of editing
-  const requestInputTool = PLANNING_TOOLS.find(
-    (t) => t.function.name === 'request_user_input',
-  );
-
   const base =
     interactionMode === 'plan'
-      ? [...readOnly, ...PLANNING_TOOLS, FINISH_TOOL]
+      ? [
+          ...readOnly,
+          ...PLANNING_TOOLS,
+          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          FINISH_TOOL,
+        ]
       : [
           ...readOnly,
           ...scopedMutating,
-          ...(requestInputTool ? [requestInputTool] : []),
+          ...(wantsExplicitPlan ? PLANNING_TOOLS : requestInputTool ? [requestInputTool] : []),
           ...(options?.hasActivePlan ? [UPDATE_PLAN_STEP_TOOL] : []),
+          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ];
 

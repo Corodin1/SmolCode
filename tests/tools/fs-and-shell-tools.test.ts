@@ -11,6 +11,7 @@ import {
 import {
   normalizeHashlineEdits,
   resolveInsideWorkdir,
+  runCopyFile,
   runCreateFile,
   runDeleteFile,
   runFindFiles,
@@ -24,7 +25,7 @@ import {
   runWriteFilePaste,
 } from '../../electron/tools/fs-tools';
 import { commandNeedsApproval, executeSandboxedCommand } from '../../electron/tools/shell-tools';
-import { MUTATING_TOOLS, READ_ONLY_TOOLS } from '../../electron/tools/tool-registry';
+import { buildToolListForThread, MUTATING_TOOLS, READ_ONLY_TOOLS } from '../../electron/tools/tool-registry';
 import { detectChecksForWorkspace } from '../../electron/tools/verify-gate';
 
 const cleanDirs: string[] = [];
@@ -45,8 +46,13 @@ describe('Workspace FS tools, hashline anchors, and streaming shell', () => {
       expect.arrayContaining(['list_dir', 'find_files', 'repo_search', 'read_symbol', 'read_range', 'web_lookup']),
     );
     expect(mutNames).toEqual(
-      expect.arrayContaining(['patch_hashline', 'patch_file', 'create_file', 'delete_file', 'move_file', 'run_command']),
+      expect.arrayContaining(['patch_hashline', 'patch_file', 'create_file', 'delete_file', 'move_file', 'copy_file', 'run_command']),
     );
+
+    const copyScoped = buildToolListForThread('build', [], {
+      userPrompt: 'copy assets/logo.svg and paste it into backup/logo.svg',
+    });
+    expect(copyScoped.some((t) => t.function.name === 'copy_file')).toBe(true);
   });
 
   it('lists dirs, finds non-code assets, returns line:hash| anchors, and moves/deletes safely', async () => {
@@ -88,6 +94,32 @@ describe('Workspace FS tools, hashline anchors, and streaming shell', () => {
     ).toThrow(/read-only/i);
 
     // Move and delete inside workspace work cleanly
+    const copied = runCopyFile({
+      workdir: dir,
+      fromPath: 'assets/logo.svg',
+      toPath: 'assets/copy/logo-copy.svg',
+      readOnly: false,
+    });
+    expect(copied.toRel).toBe('assets/copy/logo-copy.svg');
+    expect(existsSync(join(dir, 'assets/logo.svg'))).toBe(true);
+    expect(existsSync(join(dir, 'assets/copy/logo-copy.svg'))).toBe(true);
+    expect(() =>
+      runCopyFile({
+        workdir: dir,
+        fromPath: 'assets/logo.svg',
+        toPath: 'assets/copy/logo-copy.svg',
+        readOnly: false,
+      }),
+    ).toThrow(/already exists/i);
+    expect(() =>
+      runCopyFile({
+        workdir: dir,
+        fromPath: 'assets',
+        toPath: 'assets/nested',
+        readOnly: false,
+      }),
+    ).toThrow(/into itself/i);
+
     const moved = runMoveFile({
       workdir: dir,
       fromPath: 'assets/logo.svg',
@@ -351,5 +383,38 @@ describe('Workspace FS tools, hashline anchors, and streaming shell', () => {
       expect(cmdRes.exitCode).not.toBe(0);
       expect(cmdRes.output).toContain('Windows cmd.exe hint');
     }
+  });
+
+  it('ignores code-paste tags missing path attributes and rejects empty/directory filePath targets', async () => {
+    const prose = 'Use <file_write>...</file_write>, <replace_symbol>...</replace_symbol>, or <replace_range> in local mode.';
+    const extracted = extractCodePasteBlocks(prose, '<file_write>\nfoo\n</file_write>');
+    expect(extracted.blocks).toHaveLength(0);
+    expect(extracted.cleanedContent).toBe(prose);
+
+    let streamedProse = '';
+    const startedTags: string[] = [];
+    const filter = new StreamingCodeTagFilter(
+      (d) => {
+        streamedProse += d;
+      },
+      (info) => startedTags.push(info.kind),
+    );
+    filter.push(prose);
+    filter.flush();
+    expect(startedTags).toHaveLength(0);
+    expect(streamedProse).toBe(prose);
+
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-empty-path-'));
+    cleanDirs.push(dir);
+    mkdirSync(join(dir, 'subdir'), { recursive: true });
+    const ts = new TreeSitterService();
+
+    await expect(
+      runWriteFilePaste({ workdir: dir, filePath: '', content: 'x = 1', treeSitter: ts, readOnly: false }),
+    ).rejects.toThrow(/Invalid filePath/i);
+    await expect(
+      runWriteFilePaste({ workdir: dir, filePath: 'subdir', content: 'x = 1', treeSitter: ts, readOnly: false }),
+    ).rejects.toThrow(/directory, expected a file/i);
+    expect(() => runReadRange(dir, 'subdir', 1, 10)).toThrow(/directory, expected a file/i);
   });
 });

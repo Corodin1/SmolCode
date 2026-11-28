@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type {
   AppSettings,
   AutomationRule,
+  CloudProvider,
   ComposerChip,
   GeneratedImageRecord,
   McpServerConfig,
@@ -14,6 +15,7 @@ import type {
   ProjectRecord,
   QueuedPromptItem,
   StructuredPlan,
+  SwarmSession,
   ThreadRecord,
   ThreadStatus,
   TurnRecord,
@@ -22,6 +24,26 @@ import type {
 import { runMigrations } from './migrations';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  inferenceProvider: 'local',
+  toolSystem: 'auto',
+  cloudBaseUrls: {},
+  localServerUrls: {
+    llamacpp: 'http://127.0.0.1:8080/v1',
+    lmstudio: 'http://127.0.0.1:1234/v1',
+    vllm: 'http://127.0.0.1:8000/v1',
+    'custom-local': 'http://127.0.0.1:8080/v1',
+  },
+  defaultModelByProvider: {},
+  hybridRouting: {
+    enabled: false,
+    scout: { provider: 'local', model: '' },
+    main: { provider: 'local', model: '' },
+    verify: { provider: 'local', model: '' },
+    escalateOnStall: false,
+  },
+  adaptiveNumCtx: true,
+  useDiagnosticDaemon: true,
+  useWorktreeIsolation: false,
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   vramScheduleMode: 'stage-batched',
   pinFastToCpu: false,
@@ -32,6 +54,13 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   fontSize: 'md',
   glassIntensity: 'subtle',
   reduceMotion: false,
+  codeFont: 'jetbrains',
+  messageStyle: 'editorial',
+  toolTimelineStyle: 'grouped',
+  thinkingDisplay: 'auto',
+  showTokenTelemetry: true,
+  showSwarmPaneAuto: true,
+  sendOnEnter: true,
   defaultMainModel: '',
   defaultFastModel: '',
   defaultEffort: 'medium',
@@ -54,6 +83,25 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   imageGenDefaultSize: '1024x1024',
   imageGenUnloadOllama: true,
 };
+
+export interface RepoFileRow {
+  projectId: string;
+  fileId: number;
+  relPath: string;
+  mtimeMs: number;
+  contentHash: string;
+  lineCount: number;
+}
+
+export interface SymbolRefRow {
+  projectId: string;
+  fromFile: string;
+  fromSymbol: string;
+  toSymbol: string;
+  toFile: string | null;
+  refKind: 'import' | 'call' | 'type' | 'extends';
+  line: number;
+}
 
 export interface AstCacheRow {
   projectId: string;
@@ -391,6 +439,10 @@ export class SmolCodeStore {
         row.generated_images_json as string | undefined,
         undefined,
       ),
+      swarm: safeJsonParse<SwarmSession | undefined>(
+        row.swarm_json as string | undefined,
+        undefined,
+      ),
       snapshotId: (row.snapshot_id as string | null) ?? null,
       createdAt: Number(row.created_at),
     };
@@ -408,8 +460,8 @@ export class SmolCodeStore {
       .prepare(
         `INSERT INTO turns (
           id, thread_id, role, content, chips_json, thinking,
-          tool_calls_json, plan_json, question_json, ledger_json, telemetry_json, generated_images_json, snapshot_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tool_calls_json, plan_json, question_json, ledger_json, telemetry_json, generated_images_json, swarm_json, snapshot_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         turn.id,
@@ -424,6 +476,7 @@ export class SmolCodeStore {
         turn.ledger ? JSON.stringify(turn.ledger) : null,
         turn.telemetry ? JSON.stringify(turn.telemetry) : null,
         turn.generatedImages ? JSON.stringify(turn.generatedImages) : null,
+        turn.swarm ? JSON.stringify(turn.swarm) : null,
         turn.snapshotId ?? null,
         turn.createdAt,
       );
@@ -445,7 +498,7 @@ export class SmolCodeStore {
         `UPDATE turns SET
           content = ?, thinking = ?, tool_calls_json = ?,
           plan_json = ?, question_json = ?,
-          ledger_json = ?, telemetry_json = ?, generated_images_json = ?, snapshot_id = ?
+          ledger_json = ?, telemetry_json = ?, generated_images_json = ?, swarm_json = ?, snapshot_id = ?
          WHERE id = ?`,
       )
       .run(
@@ -457,6 +510,7 @@ export class SmolCodeStore {
         next.ledger ? JSON.stringify(next.ledger) : null,
         next.telemetry ? JSON.stringify(next.telemetry) : null,
         next.generatedImages ? JSON.stringify(next.generatedImages) : null,
+        next.swarm ? JSON.stringify(next.swarm) : null,
         next.snapshotId ?? null,
         turnId,
       );
@@ -756,5 +810,230 @@ export class SmolCodeStore {
 
   deleteMcpServer(id: string): void {
     this.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+  }
+
+  getProviderSecret(
+    provider: CloudProvider,
+  ): { provider: CloudProvider; encryptedKey: string; maskedHint: string; updatedAt: number } | null {
+    const row = this.db
+      .prepare('SELECT provider, encrypted_key, masked_hint, updated_at FROM provider_secrets WHERE provider = ?')
+      .get(provider) as
+      | { provider: string; encrypted_key: string; masked_hint: string; updated_at: number }
+      | undefined;
+    if (!row) return null;
+    return {
+      provider: row.provider as CloudProvider,
+      encryptedKey: row.encrypted_key,
+      maskedHint: row.masked_hint,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  upsertProviderSecret(
+    provider: CloudProvider,
+    encryptedKey: string,
+    maskedHint: string,
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO provider_secrets (provider, encrypted_key, masked_hint, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(provider) DO UPDATE SET
+           encrypted_key = excluded.encrypted_key,
+           masked_hint = excluded.masked_hint,
+           updated_at = excluded.updated_at`,
+      )
+      .run(provider, encryptedKey, maskedHint, Date.now());
+  }
+
+  deleteProviderSecret(provider: CloudProvider): void {
+    this.db.prepare('DELETE FROM provider_secrets WHERE provider = ?').run(provider);
+  }
+
+  listProviderSecretMeta(): Array<{ provider: CloudProvider; maskedHint: string; updatedAt: number }> {
+    const rows = this.db
+      .prepare('SELECT provider, masked_hint, updated_at FROM provider_secrets')
+      .all() as Array<{ provider: string; masked_hint: string; updated_at: number }>;
+    return rows.map((r) => ({
+      provider: r.provider as CloudProvider,
+      maskedHint: r.masked_hint,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  listRepoFiles(projectId: string): RepoFileRow[] {
+    const rows = this.db
+      .prepare('SELECT * FROM repo_files WHERE project_id = ? ORDER BY file_id ASC')
+      .all(projectId) as Array<{
+      project_id: string;
+      file_id: number;
+      rel_path: string;
+      mtime_ms: number;
+      content_hash: string;
+      line_count: number;
+    }>;
+    return rows.map((r) => ({
+      projectId: r.project_id,
+      fileId: r.file_id,
+      relPath: r.rel_path,
+      mtimeMs: r.mtime_ms,
+      contentHash: r.content_hash,
+      lineCount: r.line_count,
+    }));
+  }
+
+  upsertRepoFilesBatch(rows: RepoFileRow[]): void {
+    if (rows.length === 0) return;
+    const stmt = this.db.prepare(
+      `INSERT INTO repo_files (project_id, file_id, rel_path, mtime_ms, content_hash, line_count)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, rel_path) DO UPDATE SET
+         file_id = excluded.file_id,
+         mtime_ms = excluded.mtime_ms,
+         content_hash = excluded.content_hash,
+         line_count = excluded.line_count`,
+    );
+    this.db.exec('BEGIN;');
+    try {
+      for (const r of rows) {
+        stmt.run(r.projectId, r.fileId, r.relPath, r.mtimeMs, r.contentHash, r.lineCount);
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  deleteRepoFiles(projectId: string, relPaths: string[]): void {
+    if (relPaths.length === 0) return;
+    const stmt = this.db.prepare('DELETE FROM repo_files WHERE project_id = ? AND rel_path = ?');
+    this.db.exec('BEGIN;');
+    try {
+      for (const rel of relPaths) {
+        stmt.run(projectId, rel);
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  getTrigramPostings(projectId: string, trigrams: string[]): Map<string, number[]> {
+    const out = new Map<string, number[]>();
+    if (trigrams.length === 0) return out;
+    const stmt = this.db.prepare(
+      'SELECT file_ids_json FROM repo_trigrams WHERE project_id = ? AND trigram = ?',
+    );
+    for (const tri of trigrams) {
+      const row = stmt.get(projectId, tri) as { file_ids_json: string } | undefined;
+      if (row) {
+        out.set(tri, safeJsonParse<number[]>(row.file_ids_json, []));
+      }
+    }
+    return out;
+  }
+
+  replaceProjectTrigrams(projectId: string, postings: Map<string, number[]>): void {
+    this.db.exec('BEGIN;');
+    try {
+      this.db.prepare('DELETE FROM repo_trigrams WHERE project_id = ?').run(projectId);
+      const stmt = this.db.prepare(
+        `INSERT INTO repo_trigrams (project_id, trigram, file_ids_json)
+         VALUES (?, ?, ?)
+         ON CONFLICT(project_id, trigram) DO UPDATE SET
+           file_ids_json = excluded.file_ids_json`,
+      );
+      for (const [tri, ids] of postings) {
+        stmt.run(projectId, tri, JSON.stringify(ids));
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  replaceFileSymbolRefs(projectId: string, fromFile: string, refs: SymbolRefRow[]): void {
+    this.db.exec('BEGIN;');
+    try {
+      this.db
+        .prepare('DELETE FROM symbol_refs WHERE project_id = ? AND from_file = ?')
+        .run(projectId, fromFile);
+      const stmt = this.db.prepare(
+        `INSERT INTO symbol_refs (project_id, from_file, from_symbol, to_symbol, to_file, ref_kind, line)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      );
+      for (const ref of refs) {
+        stmt.run(
+          projectId,
+          ref.fromFile,
+          ref.fromSymbol,
+          ref.toSymbol,
+          ref.toFile,
+          ref.refKind,
+          ref.line,
+        );
+      }
+      this.db.exec('COMMIT;');
+    } catch (err) {
+      this.db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  querySymbolRefsTo(projectId: string, symbolName: string, limit = 25): SymbolRefRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM symbol_refs
+         WHERE project_id = ? AND to_symbol = ?
+         LIMIT ?`,
+      )
+      .all(projectId, symbolName, limit) as Array<{
+      project_id: string;
+      from_file: string;
+      from_symbol: string;
+      to_symbol: string;
+      to_file: string | null;
+      ref_kind: SymbolRefRow['refKind'];
+      line: number;
+    }>;
+    return rows.map((r) => ({
+      projectId: r.project_id,
+      fromFile: r.from_file,
+      fromSymbol: r.from_symbol,
+      toSymbol: r.to_symbol,
+      toFile: r.to_file,
+      refKind: r.ref_kind,
+      line: r.line,
+    }));
+  }
+
+  querySymbolRefsFrom(projectId: string, fromFile: string, limit = 40): SymbolRefRow[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM symbol_refs
+         WHERE project_id = ? AND from_file = ?
+         LIMIT ?`,
+      )
+      .all(projectId, fromFile, limit) as Array<{
+      project_id: string;
+      from_file: string;
+      from_symbol: string;
+      to_symbol: string;
+      to_file: string | null;
+      ref_kind: SymbolRefRow['refKind'];
+      line: number;
+    }>;
+    return rows.map((r) => ({
+      projectId: r.project_id,
+      fromFile: r.from_file,
+      fromSymbol: r.from_symbol,
+      toSymbol: r.to_symbol,
+      toFile: r.to_file,
+      refKind: r.ref_kind,
+      line: r.line,
+    }));
   }
 }

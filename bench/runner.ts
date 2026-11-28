@@ -66,6 +66,23 @@ const BENCH_TASKS: BenchTask[] = [
     },
     verifyCommand: 'node --test test/invoice.test.mjs',
   },
+  {
+    id: 'ts-alias-cross-module',
+    prompt:
+      'Fix normalizeRate in src/core/tax.ts (imported via @/core/tax in src/app/checkout.ts) so negative rates throw an Error, and verify with node --test test/checkout.test.mjs.',
+    files: {
+      'tsconfig.json': JSON.stringify({
+        compilerOptions: {
+          baseUrl: '.',
+          paths: { '@/*': ['src/*'] },
+        },
+      }),
+      'src/core/tax.ts': `export function normalizeRate(rate) {\n  // BUG: allows negative tax rates\n  return Number(rate);\n}\n`,
+      'src/app/checkout.ts': `import { normalizeRate } from '@/core/tax';\nexport function computeTax(amount, rate) {\n  return Number((amount * normalizeRate(rate)).toFixed(2));\n}\n`,
+      'test/checkout.test.mjs': `import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { normalizeRate } from '../src/core/tax.ts';\n\ntest('rejects negative rate', () => {\n  assert.throws(() => normalizeRate(-0.1));\n  assert.equal(normalizeRate(0.15), 0.15);\n});\n`,
+    },
+    verifyCommand: 'node --test test/checkout.test.mjs',
+  },
 ];
 
 function materializeTask(dir: string, task: BenchTask): void {
@@ -283,6 +300,7 @@ async function runMockHarnessBenchmarks() {
       seenSystemPrompts[1] === seenSystemPrompts[2];
     const turns = store.listTurns(thread.id).filter((t) => t.role === 'assistant');
     const turn2KvHit = turns[1]?.telemetry?.kvCacheHitRate ?? 0;
+    const adaptiveCtx = turns[1]?.telemetry?.adaptiveNumCtx ?? 0;
 
     console.table([
       {
@@ -296,13 +314,18 @@ async function runMockHarnessBenchmarks() {
         Detail: `Turn2 KV rate=${Math.round(turn2KvHit * 100)}%`,
       },
       {
+        Check: 'Adaptive num_ctx sizing',
+        Result: adaptiveCtx > 0 ? 'PASS' : 'FAIL',
+        Detail: `num_ctx=${adaptiveCtx}`,
+      },
+      {
         Check: 'Total 2-turn harness overhead',
         Result: 'PASS',
         Detail: `${elapsedMs}ms`,
       },
     ]);
 
-    if (!patchedOk || !zoneAInvariant) {
+    if (!patchedOk || !zoneAInvariant || adaptiveCtx <= 0) {
       process.exitCode = 1;
     }
     orch.dispose();

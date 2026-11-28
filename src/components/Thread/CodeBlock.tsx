@@ -133,7 +133,14 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
           color: 'var(--text-muted)',
         }}
       >
-        <span className="mono" style={{ fontWeight: 500 }}>{language || 'text'}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span className="mono" style={{ fontWeight: 550, color: 'var(--text-secondary)' }}>
+            {language || 'text'}
+          </span>
+          <span className="mono tabular-nums" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+            {lines.length} {lines.length === 1 ? 'line' : 'lines'}
+          </span>
+        </div>
         <button
           type="button"
           className="pressable hover-surface blur-swap"
@@ -143,10 +150,10 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
-            padding: '2px 7px',
+            padding: '2px 8px',
             borderRadius: 6,
-            border: 'none',
-            background: 'transparent',
+            border: '1px solid var(--border-subtle)',
+            background: copied ? 'var(--accent-green-soft)' : 'transparent',
             color: copied ? 'var(--accent-green)' : 'var(--text-secondary)',
             fontSize: 11,
           }}

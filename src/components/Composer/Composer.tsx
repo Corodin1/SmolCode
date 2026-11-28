@@ -14,11 +14,13 @@ import { useVoiceDictation } from '../../hooks/useVoiceDictation';
 import type {
   ComposerChip,
   ImageGenSize,
+  InferenceProvider,
   OllamaModelInfo,
   SearchSuggestion,
   SkillEntry,
   TelemetrySnapshot,
   ThreadRecord,
+  ToolSystemMode,
   VramStatus,
 } from '../../shared/types';
 import { FrostedSurface } from '../Common/FrostedSurface';
@@ -27,17 +29,22 @@ import { BUILTIN_SLASH_COMMANDS, SlashMenu, type SlashItem } from './SlashMenu';
 
 interface ComposerProps {
   dockRef?: React.RefObject<HTMLDivElement | null>;
+  centered?: boolean;
   thread: ThreadRecord;
   models: OllamaModelInfo[];
   skills: SkillEntry[];
   vram: VramStatus;
   latestTelemetry: TelemetrySnapshot | null;
+  inferenceProvider?: InferenceProvider;
+  toolSystem?: ToolSystemMode;
+  modelCatalogError?: string | null;
   showAdvancedDualModel: boolean;
   pinFastToCpu: boolean;
   activeContextTokens: number;
   contextBudget: number;
   imageGenSize?: ImageGenSize;
   onChangeImageGenSize?: (size: ImageGenSize) => void;
+  onOpenModelSettings?: () => void;
   onUpdateThread: (patch: Partial<ThreadRecord>) => void;
   onSendPrompt: (content: string, chips: ComposerChip[]) => void;
   onSteerThread: (content: string, chips: ComposerChip[]) => void;
@@ -51,17 +58,22 @@ interface ComposerProps {
 
 export function Composer({
   dockRef,
+  centered = false,
   thread,
   models,
   skills,
   vram,
   latestTelemetry,
+  inferenceProvider = 'local',
+  toolSystem = 'smolcode',
+  modelCatalogError,
   showAdvancedDualModel,
   pinFastToCpu,
   activeContextTokens,
   contextBudget,
   imageGenSize,
   onChangeImageGenSize,
+  onOpenModelSettings,
   onUpdateThread,
   onSendPrompt,
   onSteerThread,
@@ -288,7 +300,11 @@ export function Composer({
   };
 
   return (
-    <div ref={dockRef} className="floating-composer-dock">
+    <div
+      ref={dockRef}
+      className="floating-composer-dock"
+      data-centered={centered ? 'true' : undefined}
+    >
       <div className="floating-composer-inner">
         {suggestions.length > 0 && (
           <FrostedSurface
@@ -550,6 +566,9 @@ export function Composer({
             models={models}
             vram={vram}
             latestTelemetry={latestTelemetry}
+            inferenceProvider={inferenceProvider}
+            toolSystem={toolSystem}
+            modelCatalogError={modelCatalogError}
             showAdvancedDualModel={showAdvancedDualModel}
             pinFastToCpu={pinFastToCpu}
             activeContextTokens={activeContextTokens}
@@ -562,6 +581,7 @@ export function Composer({
             statsOpen={statsOpen}
             imageGenSize={imageGenSize}
             onChangeImageGenSize={onChangeImageGenSize}
+            onOpenModelSettings={onOpenModelSettings}
             onSetStatsOpen={setStatsOpen}
             onToggleFollowUpMode={() =>
               setFollowUpMode((m) => (m === 'queue' ? 'steer' : 'queue'))

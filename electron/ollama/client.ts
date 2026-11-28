@@ -1,19 +1,24 @@
-import type { LoadedOllamaModel, OllamaModelInfo } from '../../src/shared/types';
+import type { LoadedOllamaModel, OllamaModelInfo, ProviderCacheStats } from '../../src/shared/types';
 
 export interface OllamaToolCall {
+  id?: string;
   function: {
     name: string;
     arguments: Record<string, unknown> | string;
   };
+  thoughtSignature?: string;
 }
 
 export interface OllamaChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   thinking?: string;
+  reasoning_content?: string;
   images?: string[];
   tool_calls?: OllamaToolCall[];
   tool_name?: string;
+  tool_call_id?: string;
+  cacheControl?: 'ephemeral';
 }
 
 export interface OllamaToolDef {
@@ -32,8 +37,11 @@ export interface OllamaChatRequest {
   format?: Record<string, unknown> | 'json';
   think?: boolean;
   keep_alive?: string | number;
+  slotId?: number;
+  promptCacheKey?: string;
   options?: {
     num_ctx?: number;
+    num_keep?: number;
     temperature?: number;
     num_gpu?: number;
     num_predict?: number;
@@ -51,14 +59,17 @@ export interface OllamaChatRequest {
 }
 
 export interface ParsedToolCall {
+  id?: string;
   name: string;
   arguments: Record<string, unknown>;
   parseError?: string;
+  thoughtSignature?: string;
 }
 
 export interface OllamaChatResponse {
   content: string;
   thinking: string;
+  reasoningContent?: string;
   toolCalls: ParsedToolCall[];
   promptEvalCount: number;
   promptEvalDurationMs: number;
@@ -66,6 +77,7 @@ export interface OllamaChatResponse {
   evalDurationMs: number;
   loadDurationMs: number;
   totalDurationMs: number;
+  cacheStats?: ProviderCacheStats;
 }
 
 /**
@@ -335,11 +347,48 @@ export class OllamaClient {
     }
   }
 
+  /**
+   * Non-blocking pre-warm request via /api/generate so Ollama begins loading weights
+   * and allocating KV buffers while Stage 1 AST/trigram prefetch runs, without
+   * interfering with sequential /api/chat streams.
+   */
+  async warmupModel(modelName: string, numCtx?: number): Promise<void> {
+    if (!modelName) return;
+    try {
+      await fetch(`${this.getBaseUrl()}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: modelName,
+          keep_alive: -1,
+          stream: false,
+          ...(numCtx ? { options: { num_ctx: numCtx } } : {}),
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch {
+      // Best-effort warmup
+    }
+  }
+
   async chatStream(req: OllamaChatRequest): Promise<OllamaChatResponse> {
     const execute = async (includeThink: boolean): Promise<Response> => {
+      const sanitizedMessages = req.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        ...(m.images ? { images: m.images } : {}),
+        ...(m.tool_name ? { tool_name: m.tool_name } : {}),
+        ...(m.tool_calls
+          ? {
+              tool_calls: m.tool_calls.map((tc) => ({
+                function: tc.function,
+              })),
+            }
+          : {}),
+      }));
       const body: Record<string, unknown> = {
         model: req.model,
-        messages: req.messages,
+        messages: sanitizedMessages,
         stream: true,
         keep_alive: req.keep_alive ?? -1,
         options: req.options ?? {},

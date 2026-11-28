@@ -806,6 +806,7 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
       ollamaBaseUrl: baseUrl,
       defaultMainModel: 'qwen3.5:9b',
       defaultFastModel: 'qwen3.5:9b',
+      adaptiveNumCtx: false,
     });
     const snapshots = new SnapshotManager(store, blobDir);
     const ollama = new OllamaClient(baseUrl);
@@ -1003,6 +1004,7 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
       ollamaBaseUrl: baseUrl,
       defaultMainModel: 'qwen3.5:9b',
       defaultFastModel: 'qwen3.5:9b',
+      adaptiveNumCtx: false,
     });
     const snapshots = new SnapshotManager(store, blobDir);
     const ollama = new OllamaClient(baseUrl);
@@ -1145,6 +1147,7 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
       ollamaBaseUrl: baseUrl,
       defaultMainModel: 'qwen3.5:9b',
       defaultFastModel: 'qwen3.5:9b',
+      adaptiveNumCtx: false,
     });
     const snapshots = new SnapshotManager(store, blobDir);
     const ollama = new OllamaClient(baseUrl);
@@ -1186,11 +1189,16 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
     expect(streamedDeltas.join('')).not.toContain('export const factor = 2');
     expect(streamedDeltas.join('')).toContain('Applying changes.');
 
-    // Turn 2: parallel batch LoopGuard halt leaves zero toolCalls stuck in 'running'
+    // Turn 2: parallel batch LoopGuard pivots/escalates instead of halting and completes cleanly with zero 'running' orphans
     await orch.runUserTurn({ threadId: thread.id, content: 'Loop read test' });
     const turns = store.listTurns(thread.id);
     const lastAssistant = turns[turns.length - 1];
-    expect(lastAssistant.content).toContain('Stopped repeated "read_range" on "src/helper.ts"');
+    expect(lastAssistant.content).toBe('Done.');
+    expect(
+      (lastAssistant.toolCalls ?? []).some((t) =>
+        (t.resultPreview ?? '').includes('Stop re-reading "src/helper.ts"'),
+      ),
+    ).toBe(true);
     expect((lastAssistant.toolCalls ?? []).some((t) => t.status === 'running')).toBe(false);
 
     orch.dispose();
@@ -1307,6 +1315,7 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
       ollamaBaseUrl: baseUrl,
       defaultMainModel: 'qwen3.5:9b',
       defaultFastModel: 'qwen3.5:9b',
+      adaptiveNumCtx: false,
     });
     const ollama = new OllamaClient(baseUrl);
     const orch = new AgentOrchestrator(
@@ -1410,6 +1419,7 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
       ollamaBaseUrl: baseUrl,
       defaultMainModel: 'qwen3.5:9b',
       defaultFastModel: 'qwen3.5:9b',
+      adaptiveNumCtx: false,
     });
     const ollama = new OllamaClient(baseUrl);
     const orch = new AgentOrchestrator(

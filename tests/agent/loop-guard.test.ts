@@ -27,7 +27,7 @@ describe('LoopGuard mutation-aware invalidation', () => {
     expect(guard.recordToolAttempt('run_command', { command: 'npm test' }).action).toBe('allow');
   });
 
-  it('halts stuck mutating loops and clears command error streaks on mutation', () => {
+  it('never halts stuck loops—escalates with strategy-reset guidance and clears command error streaks on mutation', () => {
     const guard = new LoopGuard();
 
     expect(guard.recordToolAttempt('patch_hashline', { filePath: 'src/a.ts', edits: [] }).action).toBe('allow');
@@ -35,8 +35,12 @@ describe('LoopGuard mutation-aware invalidation', () => {
     expect(pivot.action).toBe('pivot');
     expect(pivot.reason).toContain('read_range');
 
-    const halt = guard.recordToolAttempt('patch_hashline', { filePath: 'src/a.ts', edits: [] });
-    expect(halt.action).toBe('halt');
+    for (let i = 0; i < 3; i++) {
+      expect(guard.recordToolAttempt('patch_hashline', { filePath: 'src/a.ts', edits: [] }).action).toBe('pivot');
+    }
+    const escalate = guard.recordToolAttempt('patch_hashline', { filePath: 'src/a.ts', edits: [] });
+    expect(escalate.action).toBe('escalate');
+    expect(escalate.reason).toContain('STRATEGY RESET');
 
     // Command error streak resets once an edit occurs
     expect(guard.recordOutcome('run_command:', true, 'TS2322 error').action).toBe('allow');
@@ -76,7 +80,7 @@ describe('LoopGuard mutation-aware invalidation', () => {
       guard.recordToolAttempt('patch_hashline', { filePath: 'main.py', edits: [{ n: 9 }] }).action,
     ).toBe('allow');
 
-    // Context-packer folded read invalidation unlocks one re-read, then dedups at 2x/3x and halts at 4x
+    // Context-packer folded read invalidation unlocks one re-read, then dedups at 2x/3x and pivots/escalates at 4x+
     guard.invalidateFoldedReads([
       {
         stepId: 'step-1',
@@ -99,9 +103,9 @@ describe('LoopGuard mutation-aware invalidation', () => {
     expect(
       guard.recordToolAttempt('read_range', { filePath: 'main.py', startLine: 105, endLine: 145 })
         .action,
-    ).toBe('halt');
+    ).toBe('pivot');
 
-    // In-context read dedup halts at 6x across sub-ranges on the same file, and resets on mutation
+    // In-context read dedup pivots at 6x without halting, and resets on mutation
     for (let i = 0; i < 5; i++) {
       expect(
         guard.recordInContextReadHit('read_range', 'cube_demo.py', 'Already in context').action,
@@ -109,16 +113,28 @@ describe('LoopGuard mutation-aware invalidation', () => {
     }
     expect(
       guard.recordInContextReadHit('read_range', 'cube_demo.py', 'Already in context').action,
-    ).toBe('halt');
+    ).toBe('pivot');
     guard.invalidateOnMutation('cube_demo.py');
     expect(
       guard.recordInContextReadHit('read_range', 'cube_demo.py', 'Already in context').action,
     ).toBe('dedup');
 
-    // Repeated verify_gate failures halt at 3x and clear on mutation
+    // Repeated verify_gate failures pivot at 3x, escalate at 6x and 10x without halting, and clear on mutation
     expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('allow');
     expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('allow');
-    expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('halt');
+    expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('pivot');
+    for (let i = 0; i < 2; i++) {
+      expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('pivot');
+    }
+    const esc6 = guard.recordOutcome('verify_gate:typecheck', true, 'TS2322');
+    expect(esc6.action).toBe('escalate');
+    expect(esc6.reason).toContain('STRATEGY RESET REQUIRED');
+    for (let i = 0; i < 3; i++) {
+      guard.recordOutcome('verify_gate:typecheck', true, 'TS2322');
+    }
+    const esc10 = guard.recordOutcome('verify_gate:typecheck', true, 'TS2322');
+    expect(esc10.action).toBe('escalate');
+    expect(esc10.reason).toContain('CRITICAL STRATEGY CHANGE');
     guard.invalidateOnMutation('main.py');
     expect(guard.recordOutcome('verify_gate:typecheck', true, 'TS2322').action).toBe('allow');
   });

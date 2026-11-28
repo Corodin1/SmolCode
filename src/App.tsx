@@ -6,7 +6,9 @@ import { FilePreviewModal, type FilePreviewTarget } from './components/Modals/Fi
 import { ShortcutsModal } from './components/Modals/ShortcutsModal';
 import { UndoConfirmModal } from './components/Modals/UndoConfirmModal';
 import { Sidebar } from './components/Sidebar/Sidebar';
+import { SwarmMissionControl } from './components/Swarm/SwarmMissionControl';
 import { TerminalDrawer } from './components/Terminal/TerminalDrawer';
+import { NewThreadHero } from './components/Thread/NewThreadHero';
 import { ThreadView } from './components/Thread/ThreadView';
 import { Titlebar } from './components/Titlebar';
 import { ArchivedThreadsView } from './components/Views/ArchivedThreadsView';
@@ -26,12 +28,16 @@ export function App() {
     refreshVram,
     settings,
   } = ws;
-  const [draggingPane, setDraggingPane] = useState<'sidebar' | 'terminal' | null>(
+  const [draggingPane, setDraggingPane] = useState<'sidebar' | 'terminal' | 'swarm' | null>(
     null,
   );
   const [composerRevision, setComposerRevision] = useState(0);
   const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
   const [undoTargetTurnId, setUndoTargetTurnId] = useState<string | null>(null);
+  const [swarmOpen, setSwarmOpen] = useState(false);
+  const [swarmWidth, setSwarmWidth] = useState(390);
+  const [selectedSwarmTurnId, setSelectedSwarmTurnId] = useState<string | null>(null);
+  const lastAutoOpenedSwarmRef = useRef<string | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const composerDockRef = useRef<HTMLDivElement | null>(null);
 
@@ -91,6 +97,29 @@ export function App() {
 
   const latestTelemetry =
     [...stream.turns].reverse().find((t) => t.telemetry)?.telemetry ?? null;
+  const latestSwarmTurn = [...stream.turns].reverse().find((t) => Boolean(t.swarm)) ?? null;
+  const activeSwarmTurn =
+    (selectedSwarmTurnId
+      ? stream.turns.find((t) => t.id === selectedSwarmTurnId && Boolean(t.swarm))
+      : null) ?? latestSwarmTurn;
+  const activeSwarm = activeSwarmTurn?.swarm ?? null;
+  const activeSwarmWorkingCount =
+    activeSwarm?.workers.filter(
+      (w) => w.status === 'working' || w.status === 'queued' || w.status === 'waiting',
+    ).length ?? 0;
+
+  useEffect(() => {
+    if (!activeSwarm) return;
+    if (
+      ws.settings.showSwarmPaneAuto !== false &&
+      activeSwarm.status === 'running' &&
+      lastAutoOpenedSwarmRef.current !== activeSwarm.id
+    ) {
+      lastAutoOpenedSwarmRef.current = activeSwarm.id;
+      setSelectedSwarmTurnId(activeSwarm.turnId);
+      setSwarmOpen(true);
+    }
+  }, [activeSwarm, ws.settings.showSwarmPaneAuto]);
 
   // Global Codex keyboard shortcuts
   useEffect(() => {
@@ -136,6 +165,8 @@ export function App() {
         ws.setSidebarWidth(Math.max(210, Math.min(360, e.clientX)));
       } else if (draggingPane === 'terminal') {
         ws.setTerminalHeight(Math.max(130, Math.min(460, window.innerHeight - e.clientY)));
+      } else if (draggingPane === 'swarm') {
+        setSwarmWidth(Math.max(320, Math.min(640, window.innerWidth - e.clientX)));
       }
     };
     const onUp = () => setDraggingPane(null);
@@ -302,10 +333,14 @@ export function App() {
         theme={ws.resolvedTheme}
         sidebarOpen={ws.sidebarOpen}
         terminalOpen={ws.terminalOpen}
+        swarmOpen={swarmOpen && Boolean(activeSwarm)}
+        swarmActiveCount={activeSwarmWorkingCount}
+        hasSwarm={Boolean(activeSwarm)}
         miniWindow={ws.miniWindow}
         preferredEditor={ws.settings.preferredEditor}
         onToggleSidebar={() => ws.setSidebarOpen((v) => !v)}
         onToggleTerminal={() => ws.setTerminalOpen((v) => !v)}
+        onToggleSwarm={() => setSwarmOpen((v) => !v)}
         onToggleTheme={() =>
           void ws.updateSettings({
             theme: ws.resolvedTheme === 'dark' ? 'light' : 'dark',
@@ -469,6 +504,9 @@ export function App() {
               onChangeTab={ws.setSettingsTab}
               settings={ws.settings}
               models={ws.models}
+              providerStatuses={ws.providerStatuses}
+              modelCatalogError={ws.modelCatalogError}
+              loadingModels={ws.loadingModels}
               vram={ws.vram}
               projects={ws.projects}
               activeProject={ws.activeProject}
@@ -478,9 +516,10 @@ export function App() {
                 await ws.updateSettings(patch);
               }}
               onRefreshModels={async () => {
-                const m = await window.smolcode.listOllamaModels();
-                ws.setModels(m);
+                await ws.loadModelsForProvider(ws.settings);
               }}
+              onSetProviderApiKey={ws.setProviderApiKey}
+              onClearProviderApiKey={ws.clearProviderApiKey}
               onSaveMcpServer={async (srv) => {
                 const saved = await window.smolcode.saveMcpServer(srv);
                 ws.setMcpServers((prev) =>
@@ -512,142 +551,46 @@ export function App() {
               onDelete={(tid) => void ws.deleteThread(tid)}
             />
           ) : (
-            <div ref={stageRef} className="thread-composer-stage">
-              <ThreadView
-                project={ws.activeProject}
-                thread={ws.activeThread}
-                turns={stream.turns}
-                approvals={stream.pendingApprovals}
-                onQuickPrompt={(prompt) => {
-                  if (ws.activeThread) {
-                    void window.smolcode.sendPrompt({
-                      threadId: ws.activeThread.id,
-                      content: prompt,
-                    });
-                  }
-                }}
-                onOpenProject={() => void ws.pickAndOpenProject()}
-                onResolveApproval={(reqId, decision) => {
-                  stream.clearApproval(reqId);
-                  void window.smolcode.resolveApproval(reqId, decision);
-                }}
-                onRestoreSnapshot={(turnId) => {
-                  if (!ws.activeThread) return;
-                  setUndoTargetTurnId(turnId);
-                }}
-                onForkTurn={async (turnId) => {
-                  if (!ws.activeThread) return;
-                  const forked = await window.smolcode.forkThreadFromTurn(
-                    ws.activeThread.id,
-                    turnId,
-                  );
-                  ws.setThreads((prev) => [forked, ...prev]);
-                  void ws.selectThread(forked.id);
-                }}
-                onApprovePlan={async (turnId) => {
-                  if (!ws.activeThread) return;
-                  stream.markPlanApprovedLocal(turnId);
-                  await window.smolcode.approvePlanAndBuild(ws.activeThread.id, turnId);
-                }}
-                onAnswerQuestion={async (turnId, promptId, answers, answersByQuestion) => {
-                  if (!ws.activeThread) return;
-                  stream.markQuestionAnsweredLocal(turnId, answers, answersByQuestion);
-                  await window.smolcode.answerQuestionPrompt(
-                    ws.activeThread.id,
-                    turnId,
-                    promptId,
-                    answers,
-                    answersByQuestion,
-                  );
-                }}
-                onEditUserPrompt={(content) => {
-                  if (ws.activeThread) {
-                    void ws.updateThread(ws.activeThread.id, { draftText: content });
-                    setComposerRevision((r) => r + 1);
-                  }
-                }}
-                onPreviewFile={(filePath, startLine, endLine) => {
-                  if (!ws.activeProject) return;
-                  setFilePreviewTarget({
-                    projectId: ws.activeProject.id,
-                    filePath,
-                    startLine,
-                    endLine,
-                  });
-                }}
-                onOpenFileInEditor={(filePath) => {
-                  if (!ws.activeProject) return;
-                  const cleanRel = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
-                  const full = `${ws.activeProject.rootPath.replace(/[\\/]+$/, '')}/${cleanRel}`;
-                  void window.smolcode?.openInEditor(full, ws.settings.preferredEditor).then((res) => {
-                    if (res?.message) ws.showToast(res.message);
-                  });
-                }}
-                onRetryToolError={(tool) => {
-                  if (!ws.activeThread) return;
-                  const detail = tool.liveOutput || tool.resultPreview || tool.argsPreview;
-                  const fixPrompt = `Tool "${tool.toolName}" (${tool.summary}) failed:\n${detail.slice(0, 400)}\n\nDiagnose the cause, apply a fix, and verify.`;
-                  void window.smolcode?.sendPrompt({
-                    threadId: ws.activeThread.id,
-                    content: fixPrompt,
-                  });
-                }}
-                onSaveGeneratedImage={async (image) => {
-                  if (!ws.activeProject) return;
-                  const res = await window.smolcode.saveGeneratedImageToWorkspace({
-                    projectId: ws.activeProject.id,
-                    sourcePath: image.filePath,
-                  });
-                  ws.showToast(`Saved image to ${res.savedRelPath}`);
-                }}
-                onCopyGeneratedImage={async (image) => {
-                  const ok = await window.smolcode.copyGeneratedImageToClipboard(image.filePath);
-                  if (ok) ws.showToast('Image copied to clipboard');
-                  return ok;
-                }}
-                onReuseImagePrompt={(prompt) => {
-                  if (!ws.activeThread) return;
-                  const existing = ws.activeThread.draftChips ?? [];
-                  const hasImgSkill = existing.some(
-                    (c) => c.kind === 'skill' && (c.skillName ?? c.label).replace(/^\/+/, '') === 'image-gen',
-                  );
-                  void ws.updateThread(ws.activeThread.id, {
-                    draftText: prompt,
-                    ...(hasImgSkill
-                      ? {}
-                      : {
-                          draftChips: [
-                            ...existing,
-                            {
-                              id: 'skill:image-gen',
-                              kind: 'skill',
-                              label: '/image-gen',
-                              skillName: 'image-gen',
-                            },
-                          ],
-                        }),
-                  });
-                  setComposerRevision((r) => r + 1);
-                }}
-              />
-
-              {ws.activeThread && (
+            (() => {
+              const isEmptyActiveThread = Boolean(
+                ws.activeProject && ws.activeThread && stream.turns.length === 0,
+              );
+              const activeModelMeta = ws.models.find(
+                (m) => m.name === ws.activeThread?.mainModel,
+              );
+              const resolvedContextBudget =
+                (latestTelemetry?.mainModelUsed &&
+                latestTelemetry.mainModelUsed !== ws.activeThread?.mainModel &&
+                activeModelMeta?.contextLength
+                  ? activeModelMeta.contextLength
+                  : latestTelemetry?.contextBudget) ??
+                activeModelMeta?.contextLength ??
+                16384;
+              const composerEl = ws.activeThread && (
                 <Composer
                   key={`${ws.activeThread.id}:${composerRevision}`}
                   dockRef={composerDockRef}
+                  centered={isEmptyActiveThread}
                   thread={ws.activeThread}
                   models={ws.models}
                   skills={ws.skills}
                   vram={ws.vram}
                   latestTelemetry={latestTelemetry}
+                  inferenceProvider={ws.settings.inferenceProvider ?? 'local'}
+                  toolSystem={ws.settings.toolSystem ?? 'smolcode'}
+                  modelCatalogError={ws.modelCatalogError}
                   showAdvancedDualModel={ws.settings.showAdvancedDualModel}
                   pinFastToCpu={ws.settings.pinFastToCpu}
                   activeContextTokens={latestTelemetry?.activeContextTokens ?? 0}
-                  contextBudget={latestTelemetry?.contextBudget ?? 16384}
+                  contextBudget={resolvedContextBudget}
                   imageGenSize={ws.settings.imageGenDefaultSize}
                   onChangeImageGenSize={(size) =>
                     void ws.updateSettings({ imageGenDefaultSize: size })
                   }
+                  onOpenModelSettings={() => {
+                    ws.setSettingsTab('models');
+                    ws.setCenterView('settings');
+                  }}
                   onUpdateThread={(patch) => void ws.updateThread(ws.activeThread!.id, patch)}
                   onSendPrompt={(content, chips) =>
                     void window.smolcode.sendPrompt({
@@ -693,8 +636,182 @@ export function App() {
                   }}
                   onOpenSkills={() => ws.setCenterView('skills')}
                 />
-              )}
-            </div>
+              );
+
+              return (
+                <div
+                  ref={stageRef}
+                  className="thread-composer-stage"
+                  data-centered-empty={isEmptyActiveThread ? 'true' : undefined}
+                >
+                  {isEmptyActiveThread ? (
+                    <>
+                      <div className="ag-stage-gradient" aria-hidden="true" />
+                      <div className="ag-empty-center-stack">
+                        <NewThreadHero
+                          embedAboveComposer
+                          project={ws.activeProject}
+                          thread={ws.activeThread}
+                          onQuickPrompt={(prompt) => {
+                            if (ws.activeThread) {
+                              void window.smolcode.sendPrompt({
+                                threadId: ws.activeThread.id,
+                                content: prompt,
+                              });
+                            }
+                          }}
+                          onOpenProject={() => void ws.pickAndOpenProject()}
+                        />
+                        {composerEl}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <ThreadView
+                        project={ws.activeProject}
+                        thread={ws.activeThread}
+                        turns={stream.turns}
+                        approvals={stream.pendingApprovals}
+                        inferenceProvider={ws.settings.inferenceProvider ?? 'local'}
+                        toolSystem={ws.settings.toolSystem ?? 'auto'}
+                        hybridRouting={ws.settings.hybridRouting}
+                        skillsCount={ws.skills.length}
+                        mcpCount={ws.mcpServers.filter((s) => s.enabled).length}
+                        onOpenModelSettings={() => {
+                          ws.setSettingsTab('models');
+                          ws.setCenterView('settings');
+                        }}
+                        onToggleInteractionMode={() => {
+                          if (!ws.activeThread) return;
+                          void ws.updateThread(ws.activeThread.id, {
+                            interactionMode:
+                              ws.activeThread.interactionMode === 'plan' ? 'build' : 'plan',
+                          });
+                        }}
+                        onQuickPrompt={(prompt) => {
+                          if (ws.activeThread) {
+                            void window.smolcode.sendPrompt({
+                              threadId: ws.activeThread.id,
+                              content: prompt,
+                            });
+                          }
+                        }}
+                        onOpenProject={() => void ws.pickAndOpenProject()}
+                        onResolveApproval={(reqId, decision) => {
+                          stream.clearApproval(reqId);
+                          void window.smolcode.resolveApproval(reqId, decision);
+                        }}
+                        onRestoreSnapshot={(turnId) => {
+                          if (!ws.activeThread) return;
+                          setUndoTargetTurnId(turnId);
+                        }}
+                        onForkTurn={async (turnId) => {
+                          if (!ws.activeThread) return;
+                          const forked = await window.smolcode.forkThreadFromTurn(
+                            ws.activeThread.id,
+                            turnId,
+                          );
+                          ws.setThreads((prev) => [forked, ...prev]);
+                          void ws.selectThread(forked.id);
+                        }}
+                        onApprovePlan={async (turnId) => {
+                          if (!ws.activeThread) return;
+                          stream.markPlanApprovedLocal(turnId);
+                          await window.smolcode.approvePlanAndBuild(ws.activeThread.id, turnId);
+                        }}
+                        onAnswerQuestion={async (turnId, promptId, answers, answersByQuestion) => {
+                          if (!ws.activeThread) return;
+                          stream.markQuestionAnsweredLocal(turnId, answers, answersByQuestion);
+                          await window.smolcode.answerQuestionPrompt(
+                            ws.activeThread.id,
+                            turnId,
+                            promptId,
+                            answers,
+                            answersByQuestion,
+                          );
+                        }}
+                        onEditUserPrompt={(content) => {
+                          if (ws.activeThread) {
+                            void ws.updateThread(ws.activeThread.id, { draftText: content });
+                            setComposerRevision((r) => r + 1);
+                          }
+                        }}
+                        onPreviewFile={(filePath, startLine, endLine) => {
+                          if (!ws.activeProject) return;
+                          setFilePreviewTarget({
+                            projectId: ws.activeProject.id,
+                            filePath,
+                            startLine,
+                            endLine,
+                          });
+                        }}
+                        onOpenFileInEditor={(filePath) => {
+                          if (!ws.activeProject) return;
+                          const cleanRel = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+                          const full = `${ws.activeProject.rootPath.replace(/[\\/]+$/, '')}/${cleanRel}`;
+                          void window.smolcode?.openInEditor(full, ws.settings.preferredEditor).then((res) => {
+                            if (res?.message) ws.showToast(res.message);
+                          });
+                        }}
+                        onRetryToolError={(tool) => {
+                          if (!ws.activeThread) return;
+                          const detail = tool.liveOutput || tool.resultPreview || tool.argsPreview;
+                          const fixPrompt = `Tool "${tool.toolName}" (${tool.summary}) failed:\n${detail.slice(0, 400)}\n\nDiagnose the cause, apply a fix, and verify.`;
+                          void window.smolcode?.sendPrompt({
+                            threadId: ws.activeThread.id,
+                            content: fixPrompt,
+                          });
+                        }}
+                        onSaveGeneratedImage={async (image) => {
+                          if (!ws.activeProject) return;
+                          const res = await window.smolcode.saveGeneratedImageToWorkspace({
+                            projectId: ws.activeProject.id,
+                            sourcePath: image.filePath,
+                          });
+                          ws.showToast(`Saved image to ${res.savedRelPath}`);
+                        }}
+                        onCopyGeneratedImage={async (image) => {
+                          const ok = await window.smolcode.copyGeneratedImageToClipboard(image.filePath);
+                          if (ok) ws.showToast('Image copied to clipboard');
+                          return ok;
+                        }}
+                        onReuseImagePrompt={(prompt) => {
+                          if (!ws.activeThread) return;
+                          const existing = ws.activeThread.draftChips ?? [];
+                          const hasImgSkill = existing.some(
+                            (c) =>
+                              c.kind === 'skill' &&
+                              (c.skillName ?? c.label).replace(/^\/+/, '') === 'image-gen',
+                          );
+                          void ws.updateThread(ws.activeThread.id, {
+                            draftText: prompt,
+                            ...(hasImgSkill
+                              ? {}
+                              : {
+                                  draftChips: [
+                                    ...existing,
+                                    {
+                                      id: 'skill:image-gen',
+                                      kind: 'skill',
+                                      label: '/image-gen',
+                                      skillName: 'image-gen',
+                                    },
+                                  ],
+                                }),
+                          });
+                          setComposerRevision((r) => r + 1);
+                        }}
+                        onOpenSwarm={(turnId) => {
+                          setSelectedSwarmTurnId(turnId);
+                          setSwarmOpen(true);
+                        }}
+                      />
+                      {composerEl}
+                    </>
+                  )}
+                </div>
+              );
+            })()
           )}
 
           {ws.terminalOpen && (
@@ -732,6 +849,30 @@ export function App() {
             </>
           )}
         </main>
+
+        {swarmOpen && activeSwarm && ws.centerView === 'thread' && (
+          <>
+            <div
+              className="resize-handle-v"
+              data-dragging={draggingPane === 'swarm'}
+              onPointerDown={() => setDraggingPane('swarm')}
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize Swarm Mission Control"
+            />
+            <SwarmMissionControl
+              swarm={activeSwarm}
+              width={swarmWidth}
+              onClose={() => setSwarmOpen(false)}
+              onRefreshTurns={async () => {
+                if (!ws.activeThreadId || !window.smolcode) return;
+                const reloaded = await window.smolcode.listTurns(ws.activeThreadId);
+                stream.setTurns(reloaded);
+              }}
+              onToast={ws.showToast}
+            />
+          </>
+        )}
       </div>
 
       {ws.toast && (

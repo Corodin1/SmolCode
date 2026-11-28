@@ -94,7 +94,11 @@ export function extractCodePasteBlocks(
     let cleaned = source.replace(closedRx, (full, rawKind: string, rawAttrs: string, rawBody: string) => {
       const kind = rawKind.toLowerCase() as CodePasteKind;
       const attrs = parseAttributes(rawAttrs);
-      const filePath = resolveBlockPath(attrs);
+      const filePath = resolveBlockPath(attrs).trim();
+      // Ignore prose/thinking mentions like `<file_write>...</file_write>` that lack a path attribute
+      if (!filePath) {
+        return full;
+      }
       const block: ParsedCodePasteBlock = {
         kind,
         filePath,
@@ -108,25 +112,27 @@ export function extractCodePasteBlocks(
       return buildBlockSummary(block);
     });
 
-    // Detect unclosed/truncated blocks at the tail so the model gets a clear diagnostic
+    // Detect unclosed/truncated blocks at the tail only when a valid path attribute is present
     const unclosedRx = /<(file_write|replace_symbol|replace_range)\b([^>]*)>([\s\S]*)$/i;
     const unclosed = cleaned.match(unclosedRx);
     if (unclosed) {
       const kind = unclosed[1].toLowerCase() as CodePasteKind;
       const attrs = parseAttributes(unclosed[2]);
-      const filePath = resolveBlockPath(attrs);
-      const block: ParsedCodePasteBlock = {
-        kind,
-        filePath,
-        ...(attrs.symbol ? { symbolName: attrs.symbol } : {}),
-        ...(attrs.start !== undefined ? { startLine: Number(attrs.start) } : {}),
-        ...(attrs.end !== undefined ? { endLine: Number(attrs.end) } : {}),
-        content: '',
-        rawMatch: unclosed[0],
-        truncationError: `Truncated <${kind}> block for "${filePath || 'unknown'}" (missing closing </${kind}>). Retry with a smaller <replace_symbol> or <replace_range> block.`,
-      };
-      blocks.push(block);
-      cleaned = cleaned.replace(unclosedRx, buildBlockSummary(block));
+      const filePath = resolveBlockPath(attrs).trim();
+      if (filePath) {
+        const block: ParsedCodePasteBlock = {
+          kind,
+          filePath,
+          ...(attrs.symbol ? { symbolName: attrs.symbol } : {}),
+          ...(attrs.start !== undefined ? { startLine: Number(attrs.start) } : {}),
+          ...(attrs.end !== undefined ? { endLine: Number(attrs.end) } : {}),
+          content: '',
+          rawMatch: unclosed[0],
+          truncationError: `Truncated <${kind}> block for "${filePath}" (missing closing </${kind}>). Retry with a smaller <replace_symbol> or <replace_range> block.`,
+        };
+        blocks.push(block);
+        cleaned = cleaned.replace(unclosedRx, buildBlockSummary(block));
+      }
     }
 
     return cleaned.trim();
@@ -224,9 +230,15 @@ export class StreamingCodeTagFilter {
 
       const kind = openMatch[1].toLowerCase() as CodePasteKind;
       const attrs = parseAttributes(openMatch[2]);
+      const filePath = resolveBlockPath(attrs).trim();
+      if (!filePath) {
+        this.onProseDelta('<');
+        this.buffer = this.buffer.slice(1);
+        continue;
+      }
       const info: TagPreviewInfo = {
         kind,
-        filePath: resolveBlockPath(attrs),
+        filePath,
         ...(attrs.symbol ? { symbolName: attrs.symbol } : {}),
         ...(attrs.start !== undefined ? { startLine: Number(attrs.start) } : {}),
         ...(attrs.end !== undefined ? { endLine: Number(attrs.end) } : {}),

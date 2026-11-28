@@ -1,5 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, extname, join, relative } from 'node:path';
+import type { DiagnosticIssue } from '../../src/shared/types';
+import { DiagnosticDaemon, formatDiagnosticIssues } from '../intel/diagnostic-daemon';
 import type { TreeSitterService } from '../intel/tree-sitter-service';
 import type { VerifyDepth } from '../ollama/effort-profiles';
 import { executeSandboxedCommand } from './shell-tools';
@@ -9,6 +11,8 @@ export interface VerifyResult {
   label: string;
   digest: string;
   savedTokensApprox: number;
+  diagnostics?: DiagnosticIssue[];
+  durationMs?: number;
 }
 
 export async function verifySyntaxGate(
@@ -195,6 +199,7 @@ export async function runStageBVerification(
   modifiedFiles: string[],
   signal?: AbortSignal,
   timeoutMs = 45_000,
+  daemon?: DiagnosticDaemon,
 ): Promise<VerifyResult[]> {
   if (modifiedFiles.length === 0 || depth === 'syntax') {
     return [];
@@ -210,6 +215,38 @@ export async function runStageBVerification(
 
   const results: VerifyResult[] = [];
   for (const chk of checks) {
+    // Fast path: use warm persistent TS LanguageService daemon instead of cold `tsc` spawn
+    // unless depth === 'full-audit' (which still runs full workspace check as ground truth).
+    if (
+      daemon &&
+      depth !== 'full-audit' &&
+      (chk.label === 'typecheck' || chk.label === 'tsc')
+    ) {
+      const diagRes = daemon.checkFiles(workdir, modifiedFiles);
+      if (diagRes.available) {
+        const errors = diagRes.issues.filter((i) => i.severity === 'error');
+        if (errors.length === 0) {
+          results.push({
+            ok: true,
+            label: `${chk.label} (LSP daemon)`,
+            digest: `0 errors in ${diagRes.durationMs}ms`,
+            savedTokensApprox: 120,
+            durationMs: diagRes.durationMs,
+          });
+          continue;
+        }
+        results.push({
+          ok: false,
+          label: `${chk.label} (LSP daemon)`,
+          digest: formatDiagnosticIssues(errors),
+          savedTokensApprox: 0,
+          diagnostics: errors,
+          durationMs: diagRes.durationMs,
+        });
+        break;
+      }
+    }
+
     const cmdRes = await executeSandboxedCommand({
       command: chk.command,
       cwd: workdir,

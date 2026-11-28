@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 
 export interface LoopGuardResult {
-  action: 'allow' | 'dedup' | 'pivot' | 'halt';
+  action: 'allow' | 'dedup' | 'pivot' | 'escalate';
   reason?: string;
+  failCount?: number;
 }
 
 const READ_ONLY_LOOP_TOOLS = new Set([
@@ -21,6 +22,7 @@ const MUTATING_LOOP_TOOLS = new Set([
   'create_file',
   'delete_file',
   'move_file',
+  'copy_file',
   'save_skill',
   '__code_paste_write',
   '__code_paste_symbol',
@@ -56,6 +58,8 @@ function canonicalStringify(value: unknown): string {
 export class LoopGuard {
   private callCounts = new Map<string, number>();
   private errorStreaks = new Map<string, number>();
+  private keyErrorCounts = new Map<string, number>();
+  private globalErrorStreak = 0;
   private fileEditChurn = new Map<string, number>();
   private churnBlocksWithoutRead = new Map<string, number>();
   private invalidatedFoldKeys = new Set<string>();
@@ -73,6 +77,7 @@ export class LoopGuard {
    */
   invalidateOnMutation(modifiedPath?: string): void {
     this.mutationEpoch += 1;
+    this.globalErrorStreak = 0;
     const normModified = modifiedPath ? normalizeGuardPath(modifiedPath) : undefined;
     // Clear command error streaks so re-running tests/lint after an edit starts fresh
     for (const key of [...this.errorStreaks.keys()]) {
@@ -82,6 +87,15 @@ export class LoopGuard {
         (normModified && normalizeGuardPath(key).includes(normModified))
       ) {
         this.errorStreaks.delete(key);
+      }
+    }
+    for (const key of [...this.keyErrorCounts.keys()]) {
+      if (
+        key.startsWith('run_command:') ||
+        key.startsWith('verify_gate:') ||
+        (normModified && normalizeGuardPath(key).includes(normModified))
+      ) {
+        this.keyErrorCounts.delete(key);
       }
     }
   }
@@ -175,14 +189,25 @@ export class LoopGuard {
     }
 
     if ((isReadOnly && nextCount >= 4) || (!isReadOnly && nextCount >= 3)) {
+      const escalate = (isReadOnly && nextCount >= 7) || (!isReadOnly && nextCount >= 6);
+      if (escalate) {
+        return {
+          action: 'escalate',
+          failCount: nextCount,
+          reason: isReadOnly
+            ? `STRATEGY RESET (${nextCount}x identical "${toolName}"): Stop repeating this exact read. Act on loaded context, search with repo_search/find_files, or inspect a different file/range.`
+            : `STRATEGY RESET (${nextCount}x identical "${toolName}"): This exact call is stuck. Try a completely different approach (alternate tool, smaller edit/command, check file path/permissions, or call request_user_input if blocked).`,
+        };
+      }
       const hint = isReadOnly
-        ? 'Repeated identical inspection without progress.'
+        ? 'Repeated identical inspection without progress. Try a different symbol, line range, or start editing.'
         : isMutating
-          ? 'Repeated identical mutation attempt failed to make progress.'
-          : 'Repeated identical tool invocation.';
+          ? 'Repeated identical mutation attempt failed. Re-read with read_range or try create_file/patch_file instead.'
+          : 'Repeated identical tool invocation. Change arguments or try a different tool.';
       return {
-        action: 'halt',
-        reason: `Stopped repeated identical call to "${toolName}" (${nextCount}x): ${hint}`,
+        action: 'pivot',
+        failCount: nextCount,
+        reason: `LoopGuard (${nextCount}x "${toolName}"): ${hint}`,
       };
     }
 
@@ -194,8 +219,9 @@ export class LoopGuard {
         this.churnBlocksWithoutRead.set(target, blocks);
         if (blocks >= 3) {
           return {
-            action: 'halt',
-            reason: `LoopGuard halted after ${blocks} consecutive edits to ${target} without re-reading. Inspect the file via read_symbol or read_range before continuing.`,
+            action: 'escalate',
+            failCount: blocks,
+            reason: `STRATEGY RESET: ${target} had ${edits} edits and ${blocks} churn warnings without re-reading. Read the full file/symbol via read_range or rewrite cleanly via create_file instead of incremental patching.`,
           };
         }
         return {
@@ -210,17 +236,18 @@ export class LoopGuard {
 
   /**
    * Tracks redundant in-context read hits on the same file within the current mutationEpoch
-   * (e.g., nibbling sub-ranges of a file already loaded in context) and halts only if stuck.
+   * (e.g., nibbling sub-ranges of a file already loaded in context) and nudges without halting.
    */
-  recordInContextReadHit(toolName: string, filePath: string, pointer: string): LoopGuardResult {
+  recordInContextReadHit(_toolName: string, filePath: string, pointer: string): LoopGuardResult {
     const norm = normalizeGuardPath(filePath);
     const key = `e${this.mutationEpoch}:${norm}`;
     const count = (this.readDedupCounts.get(key) ?? 0) + 1;
     this.readDedupCounts.set(key, count);
     if (count >= 6) {
       return {
-        action: 'halt',
-        reason: `Stopped repeated "${toolName}" on "${norm}" (${count}x redundant reads without editing): ${pointer}`,
+        action: count >= 9 ? 'escalate' : 'pivot',
+        failCount: count,
+        reason: `Stop re-reading "${norm}" (${count}x redundant reads without editing). Use the anchors already in context to edit or try a different file: ${pointer}`,
       };
     }
     return { action: 'dedup', reason: pointer };
@@ -228,19 +255,47 @@ export class LoopGuard {
 
   recordOutcome(key: string, isError: boolean, errorText?: string): LoopGuardResult {
     if (!isError) {
-      this.errorStreaks.delete(key);
+      for (const sig of [...this.errorStreaks.keys()]) {
+        if (sig === key || sig.startsWith(`${key}:`)) {
+          this.errorStreaks.delete(sig);
+        }
+      }
+      this.keyErrorCounts.delete(key);
+      this.globalErrorStreak = 0;
       return { action: 'allow' };
     }
     const errSig = `${key}:${createHash('sha1')
       .update((errorText ?? '').slice(0, 300))
       .digest('hex')
       .slice(0, 8)}`;
-    const count = (this.errorStreaks.get(errSig) ?? 0) + 1;
-    this.errorStreaks.set(errSig, count);
-    if (count >= 3) {
+    const sigCount = (this.errorStreaks.get(errSig) ?? 0) + 1;
+    this.errorStreaks.set(errSig, sigCount);
+
+    const keyCount = (this.keyErrorCounts.get(key) ?? 0) + 1;
+    this.keyErrorCounts.set(key, keyCount);
+
+    this.globalErrorStreak += 1;
+    const worstCount = Math.max(sigCount, keyCount);
+
+    if (worstCount >= 10 || this.globalErrorStreak >= 12) {
       return {
-        action: 'halt',
-        reason: `LoopGuard halted turn after 3 identical consecutive errors on ${key}. Recovery: inspect the target file/command output directly and address the root error.`,
+        action: 'escalate',
+        failCount: Math.max(worstCount, this.globalErrorStreak),
+        reason: `CRITICAL STRATEGY CHANGE (${worstCount} failures on ${key}, ${this.globalErrorStreak} consecutive errors): Your current approach is persistently failing. Stop repeating it—rethink the problem from scratch with a completely different strategy, verify workspace/environment assumptions directly, or call request_user_input if an external dependency or requirement is blocking progress.`,
+      };
+    }
+    if (worstCount >= 6 || this.globalErrorStreak >= 7) {
+      return {
+        action: 'escalate',
+        failCount: Math.max(worstCount, this.globalErrorStreak),
+        reason: `STRATEGY RESET REQUIRED (${worstCount} failures on ${key}): Do NOT retry the same pattern. Switch to a different tool or method (e.g. list_dir/find_files to verify paths, create_file or smaller patch_hashline hunks, or a targeted diagnostic command).`,
+      };
+    }
+    if (sigCount >= 3 || keyCount >= 4) {
+      return {
+        action: 'pivot',
+        failCount: worstCount,
+        reason: `Repeated error (${worstCount}x) on ${key}. Inspect the exact error output and target file directly, then try a different fix instead of repeating the same call.`,
       };
     }
     return { action: 'allow' };

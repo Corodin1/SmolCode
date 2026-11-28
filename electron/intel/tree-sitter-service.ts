@@ -11,10 +11,18 @@ export interface AstSymbol {
   exported: boolean;
 }
 
+export interface SymbolReference {
+  fromSymbol: string;
+  toSymbol: string;
+  refKind: 'call' | 'type' | 'extends';
+  line: number;
+}
+
 export interface ParsedFileAst {
   language: string;
   symbols: AstSymbol[];
   imports: string[];
+  references?: SymbolReference[];
 }
 
 export interface SyntaxIssue {
@@ -137,9 +145,10 @@ export class TreeSitterService {
       const tree = this.parser.parse(content);
       const symbols: AstSymbol[] = [];
       const imports: string[] = [];
+      const references: SymbolReference[] = [];
       const lines = content.split(/\r?\n/);
 
-      const visit = (node: TSNode, parentClass?: string) => {
+      const visit = (node: TSNode, parentClass?: string, currentFn?: string) => {
         const type = String(node.type);
 
         // Imports
@@ -170,6 +179,7 @@ export class TreeSitterService {
 
         const nameNode = node.childForFieldName?.('name') ?? node.childForFieldName?.('declarator');
         const nameText = nameNode?.text?.split(/[(<\s]/)[0];
+        let nextFn = currentFn;
 
         if (
           (type === 'function_declaration' ||
@@ -177,6 +187,7 @@ export class TreeSitterService {
             type === 'function_item') &&
           nameText
         ) {
+          nextFn = nameText;
           symbols.push({
             name: nameText,
             kind: 'function',
@@ -189,8 +200,10 @@ export class TreeSitterService {
           (type === 'method_definition' || type === 'method_declaration') &&
           nameText
         ) {
+          const fullName = parentClass ? `${parentClass}.${nameText}` : nameText;
+          nextFn = fullName;
           symbols.push({
-            name: parentClass ? `${parentClass}.${nameText}` : nameText,
+            name: fullName,
             kind: 'method',
             signature: rawLine.slice(0, 110),
             startLine,
@@ -213,7 +226,7 @@ export class TreeSitterService {
             exported,
           });
           for (let i = 0; i < node.namedChildCount; i++) {
-            visit(node.namedChild(i), nameText);
+            visit(node.namedChild(i), nameText, nameText);
           }
           return;
         } else if (
@@ -224,6 +237,7 @@ export class TreeSitterService {
             type === 'enum_item') &&
           nameText
         ) {
+          nextFn = nameText;
           symbols.push({
             name: nameText,
             kind: type.includes('interface')
@@ -245,6 +259,7 @@ export class TreeSitterService {
             val &&
             (val.type === 'arrow_function' || val.type === 'function_expression')
           ) {
+            nextFn = id;
             symbols.push({
               name: id,
               kind: 'function',
@@ -254,16 +269,51 @@ export class TreeSitterService {
               exported,
             });
           }
+        } else if (type === 'call_expression' || type === 'new_expression') {
+          const callee =
+            node.childForFieldName?.('function') ??
+            node.childForFieldName?.('constructor') ??
+            node.namedChild?.(0);
+          const rawCallee = callee?.text ?? '';
+          const calleeShort = rawCallee.split(/[.(<\s]/).filter(Boolean).pop();
+          if (calleeShort && /^[A-Za-z_][A-Za-z0-9_]{1,}$/.test(calleeShort)) {
+            references.push({
+              fromSymbol: nextFn ?? '<module>',
+              toSymbol: calleeShort,
+              refKind: 'call',
+              line: startLine,
+            });
+          }
+        } else if (type === 'type_identifier') {
+          const tName = node.text?.trim();
+          if (tName && /^[A-Z][A-Za-z0-9_]{1,}$/.test(tName)) {
+            references.push({
+              fromSymbol: nextFn ?? '<module>',
+              toSymbol: tName,
+              refKind: 'type',
+              line: startLine,
+            });
+          }
+        } else if (type === 'extends_clause' || type === 'implements_clause') {
+          const target = node.namedChild?.(0)?.text?.split(/[<\s]/)[0];
+          if (target) {
+            references.push({
+              fromSymbol: parentClass ?? nextFn ?? '<module>',
+              toSymbol: target,
+              refKind: 'extends',
+              line: startLine,
+            });
+          }
         }
 
         for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i), parentClass);
+          visit(node.namedChild(i), parentClass, nextFn);
         }
       };
 
       visit(tree.rootNode);
       tree.delete?.();
-      return { language: langName, symbols, imports };
+      return { language: langName, symbols, imports, references };
     } catch {
       return this.fallbackExtract(langName, content);
     }

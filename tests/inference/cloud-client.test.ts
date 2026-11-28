@@ -1,0 +1,394 @@
+import { createServer, type Server } from 'node:http';
+import { afterEach, describe, expect, it } from 'vitest';
+import { CloudClient, sanitizeGeminiSchema } from '../../electron/inference/cloud-client';
+import { InferenceRouter } from '../../electron/inference/router';
+import { OllamaClient } from '../../electron/ollama/client';
+import { SmolCodeStore } from '../../electron/store/database';
+import { SecretsManager } from '../../electron/store/secrets';
+
+const servers: Server[] = [];
+
+afterEach(async () => {
+  while (servers.length > 0) {
+    const srv = servers.pop();
+    if (srv) {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  }
+});
+
+async function startMockServer(
+  handler: (
+    url: string,
+    method: string,
+    headers: Record<string, string | string[] | undefined>,
+    body: string,
+  ) => { status: number; headers?: Record<string, string>; body: string },
+): Promise<string> {
+  const srv = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c) => chunks.push(Buffer.from(c)));
+    req.on('end', () => {
+      const bodyStr = Buffer.concat(chunks).toString('utf8');
+      const result = handler(req.url ?? '/', req.method ?? 'GET', req.headers, bodyStr);
+      res.writeHead(result.status, result.headers ?? { 'Content-Type': 'application/json' });
+      res.end(result.body);
+    });
+  });
+  await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+  servers.push(srv);
+  const addr = srv.address();
+  if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+  return `http://127.0.0.1:${addr.port}`;
+}
+
+describe('CloudClient, SecretsManager & InferenceRouter', () => {
+  it('fetches and filters chat/coding models for OpenAI, DeepSeek, and Gemini', async () => {
+    const client = new CloudClient();
+
+    const openaiBase = await startMockServer((url, _m, headers) => {
+      expect(headers.authorization).toBe('Bearer sk-test-openai');
+      expect(url).toBe('/models');
+      return {
+        status: 200,
+        body: JSON.stringify({
+          data: [
+            { id: 'text-embedding-3-large' },
+            { id: 'whisper-1' },
+            { id: 'gpt-4o-mini' },
+            { id: 'o3-mini' },
+            { id: 'dall-e-3' },
+          ],
+        }),
+      };
+    });
+    const openaiModels = await client.listModels('openai', 'sk-test-openai', openaiBase);
+    expect(openaiModels.map((m) => m.name)).toEqual(['o3-mini', 'gpt-4o-mini']);
+    expect(openaiModels[0].capabilities.thinking).toBe(true);
+
+    const deepseekBase = await startMockServer((url, _m, headers) => {
+      expect(headers.authorization).toBe('Bearer sk-test-ds');
+      expect(url).toBe('/models');
+      return {
+        status: 200,
+        body: JSON.stringify({
+          data: [{ id: 'deepseek-reasoner' }, { id: 'deepseek-chat' }],
+        }),
+      };
+    });
+    const dsModels = await client.listModels('deepseek', 'sk-test-ds', deepseekBase);
+    expect(dsModels.map((m) => m.name)).toEqual(['deepseek-chat', 'deepseek-reasoner']);
+    expect(dsModels[1].capabilities.thinking).toBe(true);
+
+    const geminiBase = await startMockServer((url) => {
+      expect(url).toContain('key=gm-test-key');
+      return {
+        status: 200,
+        body: JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              displayName: 'Gemini 2.5 Pro',
+              inputTokenLimit: 1048576,
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/text-embedding-004',
+              supportedGenerationMethods: ['embedContent'],
+            },
+          ],
+        }),
+      };
+    });
+    const geminiModels = await client.listModels('gemini', 'gm-test-key', geminiBase);
+    expect(geminiModels).toHaveLength(1);
+    expect(geminiModels[0].name).toBe('gemini-2.5-pro');
+    expect(geminiModels[0].contextLength).toBe(1048576);
+    expect(geminiModels[0].capabilities.thinking).toBe(true);
+  });
+
+  it('streams OpenAI/DeepSeek SSE tool calls & reasoning_content and Gemini functionCall SSE', async () => {
+    const client = new CloudClient();
+
+    const dsBase = await startMockServer((url, _m, _h, rawBody) => {
+      expect(url).toBe('/chat/completions');
+      const reqBody = JSON.parse(rawBody) as { model: string; tools?: unknown[] };
+      expect(reqBody.model).toBe('deepseek-reasoner');
+      expect(reqBody.tools).toHaveLength(1);
+      const sse = [
+        `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Checking file...' } }] })}`,
+        `data: ${JSON.stringify({ choices: [{ delta: { content: 'Running tool.' } }] })}`,
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  { index: 0, id: 'call_1', function: { name: 'execute_code', arguments: '{"code":' } },
+                ],
+              },
+            },
+          ],
+        })}`,
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [{ index: 0, function: { arguments: '"return 42;"}' } }],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 120, completion_tokens: 35 },
+        })}`,
+        'data: [DONE]',
+      ].join('\n\n');
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: sse,
+      };
+    });
+
+    let streamedThinking = '';
+    let streamedContent = '';
+    const dsResp = await client.chatStream(
+      'deepseek',
+      'sk-ds',
+      {
+        model: 'deepseek-reasoner',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'execute_code',
+              description: 'Run TS',
+              parameters: { type: 'object', properties: { code: { type: 'string' } } },
+            },
+          },
+        ],
+        onThinkingDelta: (d) => {
+          streamedThinking += d;
+        },
+        onContentDelta: (d) => {
+          streamedContent += d;
+        },
+      },
+      { baseUrl: dsBase, effort: 'high' },
+    );
+
+    expect(streamedThinking).toBe('Checking file...');
+    expect(streamedContent).toBe('Running tool.');
+    expect(dsResp.reasoningContent).toBe('Checking file...');
+    expect(dsResp.toolCalls).toEqual([
+      { id: 'call_1', name: 'execute_code', arguments: { code: 'return 42;' } },
+    ]);
+    expect(dsResp.promptEvalCount).toBe(120);
+    expect(dsResp.evalCount).toBe(35);
+
+    const geminiBase = await startMockServer((url, _m, _h, rawBody) => {
+      expect(url).toContain('/models/gemini-2.5-pro:streamGenerateContent');
+      const body = JSON.parse(rawBody) as {
+        systemInstruction?: { parts: Array<{ text: string }> };
+        tools?: Array<{ functionDeclarations: Array<{ parameters: Record<string, unknown> }> }>;
+      };
+      expect(body.systemInstruction?.parts[0].text).toBe('Be concise.');
+      expect(body.tools?.[0].functionDeclarations[0].parameters).not.toHaveProperty('additionalProperties');
+      const sse = [
+        `data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ text: 'Thinking...', thought: true }] } }],
+        })}`,
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    functionCall: { name: 'execute_code', args: { code: 'return 7;' } },
+                    thoughtSignature: 'sig_abc',
+                  },
+                ],
+              },
+            },
+          ],
+          usageMetadata: { promptTokenCount: 80, candidatesTokenCount: 20 },
+        })}`,
+      ].join('\n\n');
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: sse,
+      };
+    });
+
+    const gmResp = await client.chatStream(
+      'gemini',
+      'gm-key',
+      {
+        model: 'gemini-2.5-pro',
+        think: true,
+        messages: [
+          { role: 'system', content: 'Be concise.' },
+          { role: 'user', content: 'run' },
+        ],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'execute_code',
+              description: 'Run TS',
+              parameters: {
+                type: 'object',
+                additionalProperties: false,
+                properties: { code: { type: 'string' } },
+              },
+            },
+          },
+        ],
+      },
+      { baseUrl: geminiBase, effort: 'medium' },
+    );
+
+    expect(gmResp.thinking).toBe('Thinking...');
+    expect(gmResp.toolCalls).toEqual([
+      {
+        id: 'gemini_call_0',
+        name: 'execute_code',
+        arguments: { code: 'return 7;' },
+        thoughtSignature: 'sig_abc',
+      },
+    ]);
+    expect(sanitizeGeminiSchema({ $schema: 'http://json-schema.org/draft-07/schema#', type: 'object', additionalProperties: false, properties: { a: { type: 'string', default: 'x' } } })).toEqual({
+      type: 'object',
+      properties: { a: { type: 'string' } },
+    });
+  });
+
+  it('persists masked API keys in SQLite v5 provider_secrets and routes active provider catalog', async () => {
+    const openaiBase = await startMockServer(() => ({
+      status: 200,
+      body: JSON.stringify({ data: [{ id: 'gpt-4.1' }, { id: 'o4-mini' }] }),
+    }));
+
+    const store = new SmolCodeStore(':memory:');
+    const secrets = new SecretsManager();
+    const ollama = new OllamaClient('http://127.0.0.1:1');
+    const router = new InferenceRouter(ollama, store, secrets);
+
+    const statusBefore = router.getProviderStatuses();
+    expect(statusBefore.every((s) => !s.hasKey)).toBe(true);
+
+    const saved = router.setProviderApiKey('openai', 'sk-proj-1234567890abcd');
+    expect(saved.hasKey).toBe(true);
+    expect(saved.maskedHint).toBe('sk-p••••abcd');
+
+    store.updateSettings({
+      inferenceProvider: 'openai',
+      cloudBaseUrls: { openai: openaiBase },
+    });
+
+    const catalog = await router.listModels();
+    expect(catalog.provider).toBe('openai');
+    expect(catalog.models.map((m) => m.name)).toEqual(['gpt-4.1', 'o4-mini']);
+
+    const cleared = router.clearProviderApiKey('openai');
+    expect(cleared.hasKey).toBe(false);
+    const afterClear = await router.listModels('openai');
+    expect(afterClear.models).toEqual([]);
+    expect(afterClear.error).toMatch(/No API key configured/i);
+
+    store.close();
+  });
+
+  it('aligns tool_call_id for synthetic/unmatched assistant tool_calls so DeepSeek never 400s', async () => {
+    const client = new CloudClient();
+    let sentMessages: Array<Record<string, unknown>> = [];
+
+    const dsBase = await startMockServer((_url, _m, _h, rawBody) => {
+      const body = JSON.parse(rawBody) as { messages: Array<Record<string, unknown>> };
+      sentMessages = body.messages;
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: `data: ${JSON.stringify({ choices: [{ delta: { content: 'All aligned.' } }] })}\n\ndata: [DONE]\n\n`,
+      };
+    });
+
+    const resp = await client.chatStream(
+      'deepseek',
+      'sk-ds-test',
+      {
+        model: 'deepseek-chat',
+        messages: [
+          { role: 'user', content: 'fix tests' },
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              { function: { name: '__code_paste_write', arguments: { filePath: 'a.py' } } },
+              { id: 'call_real_2', function: { name: 'run_command', arguments: { command: 'pytest' } } },
+            ],
+          },
+          { role: 'tool', tool_name: '__code_paste_write', content: 'ok' },
+          { role: 'tool', tool_name: 'run_command', tool_call_id: 'call_real_2', content: 'passed' },
+        ],
+      },
+      { baseUrl: dsBase },
+    );
+
+    expect(resp.content).toBe('All aligned.');
+    const assistantMsg = sentMessages[1] as {
+      tool_calls: Array<{ id: string }>;
+    };
+    const tool1 = sentMessages[2] as { role: string; tool_call_id: string };
+    const tool2 = sentMessages[3] as { role: string; tool_call_id: string };
+    expect(tool1.role).toBe('tool');
+    expect(tool1.tool_call_id).toBe(assistantMsg.tool_calls[0].id);
+    expect(tool2.tool_call_id).toBe('call_real_2');
+  });
+
+  it('sends DeepSeek thinking toggle and preserves reasoning_content across multi-turn tool calls', async () => {
+    const client = new CloudClient();
+    let capturedBody: Record<string, unknown> = {};
+
+    const dsBase = await startMockServer((_url, _m, _h, rawBody) => {
+      capturedBody = JSON.parse(rawBody) as Record<string, unknown>;
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Step 2 thought', content: 'Done.' } }] })}\n\ndata: [DONE]\n\n`,
+      };
+    });
+
+    await client.chatStream(
+      'deepseek',
+      'sk-ds-test',
+      {
+        model: 'deepseek-chat',
+        think: true,
+        messages: [
+          { role: 'user', content: 'inspect bug' },
+          {
+            role: 'assistant',
+            content: '',
+            reasoning_content: 'Need to read foo.ts first.',
+            tool_calls: [{ id: 'call_a', function: { name: 'read_range', arguments: { filePath: 'foo.ts' } } }],
+          },
+          { role: 'tool', tool_call_id: 'call_a', content: '1: const x = 1;' },
+          {
+            role: 'assistant',
+            content: '',
+            // Missing reasoning_content (e.g. from synthetic/empty step) should fall back to '' when thinking is active
+            tool_calls: [{ id: 'call_b', function: { name: 'verify_gate', arguments: {} } }],
+          },
+          { role: 'tool', tool_call_id: 'call_b', content: 'failed' },
+        ],
+      },
+      { baseUrl: dsBase },
+    );
+
+    expect(capturedBody.thinking).toEqual({ type: 'enabled' });
+    const msgs = capturedBody.messages as Array<Record<string, unknown>>;
+    expect(msgs[1].reasoning_content).toBe('Need to read foo.ts first.');
+    expect(msgs[3].reasoning_content).toBe('');
+  });
+});

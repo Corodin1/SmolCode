@@ -150,6 +150,56 @@ export function useAgentStream(params: {
         return;
       }
 
+      if (ev.type === 'swarm_updated') {
+        if (ev.threadId === params.activeThreadId) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === ev.turnId ? { ...t, swarm: ev.swarm } : t,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (ev.type === 'swarm_message') {
+        if (ev.threadId === params.activeThreadId) {
+          setTurns((prev) =>
+            prev.map((t) => {
+              if (t.id !== ev.turnId || !t.swarm) return t;
+              if (t.swarm.messages.some((m) => m.id === ev.message.id)) return t;
+              return {
+                ...t,
+                swarm: {
+                  ...t.swarm,
+                  messages: [...t.swarm.messages, ev.message],
+                },
+              };
+            }),
+          );
+        }
+        return;
+      }
+
+      if (ev.type === 'swarm_worker_updated') {
+        if (ev.threadId === params.activeThreadId) {
+          setTurns((prev) =>
+            prev.map((t) => {
+              if (t.id !== ev.turnId || !t.swarm) return t;
+              const idx = t.swarm.workers.findIndex((w) => w.id === ev.worker.id);
+              const nextWorkers =
+                idx === -1
+                  ? [...t.swarm.workers, ev.worker]
+                  : t.swarm.workers.map((w, i) => (i === idx ? ev.worker : w));
+              return {
+                ...t,
+                swarm: { ...t.swarm, workers: nextWorkers },
+              };
+            }),
+          );
+        }
+        return;
+      }
+
       if (ev.type === 'turn_completed') {
         params.onThreadStatusChange(ev.threadId, {
           status: 'idle',

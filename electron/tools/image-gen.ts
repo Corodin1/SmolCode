@@ -84,7 +84,8 @@ export function getGeneratedImagesRoot(): string {
 }
 
 export function getBundledImageModelsDir(): string {
-  const dir = join(homedir(), '.smolcode', 'models', 'image');
+  const override = process.env.SMOLCODE_IMAGE_MODELS_DIR?.trim();
+  const dir = override || join(homedir(), '.smolcode', 'models', 'image');
   mkdirSync(dir, { recursive: true });
   return dir;
 }

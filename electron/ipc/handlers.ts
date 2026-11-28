@@ -14,9 +14,11 @@ import type {
   ApprovalDecision,
   ApprovalPolicy,
   AutomationRule,
+  CloudProvider,
   ComposerChip,
   EffortLevel,
   ImageModelPresetId,
+  InferenceProvider,
   InteractionMode,
   McpServerConfig,
   PreferredEditor,
@@ -25,6 +27,7 @@ import type {
 } from '../../src/shared/types';
 import type { AutomationRunner } from '../agent/automation-runner';
 import type { AgentOrchestrator } from '../agent/orchestrator';
+import type { InferenceRouter } from '../inference/router';
 import type { McpManager } from '../mcp/mcp-manager';
 import type { OllamaClient } from '../ollama/client';
 import type { VramScheduler } from '../ollama/vram-scheduler';
@@ -44,6 +47,7 @@ export function registerIpcHandlers(deps: {
   store: SmolCodeStore;
   snapshots: SnapshotManager;
   ollama: OllamaClient;
+  router?: InferenceRouter;
   scheduler: VramScheduler;
   orchestrator: AgentOrchestrator;
   automations: AutomationRunner;
@@ -55,6 +59,7 @@ export function registerIpcHandlers(deps: {
     store,
     snapshots,
     ollama,
+    router,
     scheduler,
     orchestrator,
     automations,
@@ -84,9 +89,19 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle('smolcode:get-settings', () => store.getSettings());
   ipcMain.handle('smolcode:update-settings', (_e, patch: Partial<AppSettings>) => {
+    const prev = store.getSettings();
     const next = store.updateSettings(patch);
     if (patch.ollamaBaseUrl) {
       ollama.setBaseUrl(patch.ollamaBaseUrl);
+    }
+    if (
+      patch.inferenceProvider !== undefined &&
+      patch.inferenceProvider !== prev.inferenceProvider
+    ) {
+      router?.clearModelCache();
+    }
+    if (patch.cloudBaseUrls !== undefined) {
+      router?.clearModelCache();
     }
     if (
       patch.theme !== undefined ||
@@ -115,6 +130,23 @@ export function registerIpcHandlers(deps: {
   });
 
   ipcMain.handle('smolcode:list-ollama-models', () => orchestrator.refreshModelCatalog());
+  ipcMain.handle('smolcode:get-provider-statuses', () =>
+    router ? router.getProviderStatuses() : [],
+  );
+  ipcMain.handle(
+    'smolcode:set-provider-api-key',
+    (_e, provider: CloudProvider, apiKey: string) => {
+      if (!router) throw new Error('InferenceRouter unavailable');
+      return router.setProviderApiKey(provider, apiKey);
+    },
+  );
+  ipcMain.handle('smolcode:clear-provider-api-key', (_e, provider: CloudProvider) => {
+    if (!router) throw new Error('InferenceRouter unavailable');
+    return router.clearProviderApiKey(provider);
+  });
+  ipcMain.handle('smolcode:fetch-provider-models', (_e, provider?: InferenceProvider) =>
+    orchestrator.fetchProviderModels(provider),
+  );
   ipcMain.handle('smolcode:get-vram-status', () => scheduler.probeVram());
 
   ipcMain.handle(
@@ -246,13 +278,16 @@ export function registerIpcHandlers(deps: {
       if (!project) throw new Error(`Project not found: ${input.projectId}`);
       const settings = store.getSettings();
       const threadId = crypto.randomUUID();
+      const providerDefault =
+        settings.defaultModelByProvider?.[settings.inferenceProvider ?? 'local'] ||
+        settings.defaultMainModel;
 
       return store.createThread({
         id: threadId,
         projectId: project.id,
         title: 'New thread',
         interactionMode: input.interactionMode ?? 'build',
-        mainModel: input.mainModel ?? settings.defaultMainModel,
+        mainModel: input.mainModel ?? providerDefault,
         fastModel: input.fastModel ?? settings.defaultFastModel,
         effort: input.effort ?? settings.defaultEffort,
         approvalPolicy: input.approvalPolicy ?? settings.defaultApprovalPolicy,
@@ -770,5 +805,35 @@ export function registerIpcHandlers(deps: {
       if (res.canceled || res.filePaths.length === 0) return null;
       return res.filePaths[0];
     },
+  );
+
+  ipcMain.handle(
+    'smolcode:get-swarm-worktree-diff',
+    (_e, _threadId: string, turnId: string, workerId: string) =>
+      orchestrator.getSwarmWorktreeDiff(turnId, workerId),
+  );
+
+  ipcMain.handle(
+    'smolcode:merge-swarm-worktree',
+    (_e, threadId: string, turnId: string, workerId: string) =>
+      orchestrator.mergeSwarmWorktree(threadId, turnId, workerId),
+  );
+
+  ipcMain.handle(
+    'smolcode:discard-swarm-worktree',
+    (_e, _threadId: string, turnId: string, workerId: string) =>
+      orchestrator.discardSwarmWorktree(turnId, workerId),
+  );
+
+  ipcMain.handle(
+    'smolcode:kill-swarm-worker',
+    (_e, _threadId: string, turnId: string, workerId: string) =>
+      orchestrator.killSwarmWorker(turnId, workerId),
+  );
+
+  ipcMain.handle(
+    'smolcode:post-swarm-message',
+    (_e, input: { threadId: string; turnId: string; to: string; content: string }) =>
+      orchestrator.postSwarmMessage(input),
   );
 }

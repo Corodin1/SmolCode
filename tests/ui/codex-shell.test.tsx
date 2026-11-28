@@ -12,13 +12,18 @@ import { UndoConfirmModal } from '../../src/components/Modals/UndoConfirmModal';
 import { ActivityTimeline } from '../../src/components/Thread/ActivityTimeline';
 import { PlanCard } from '../../src/components/Thread/PlanCard';
 import { QuestionCard } from '../../src/components/Thread/QuestionCard';
+import { NewThreadHero } from '../../src/components/Thread/NewThreadHero';
+import { SubagentLaneCard } from '../../src/components/Thread/SubagentLaneCard';
 import { ThreadView } from '../../src/components/Thread/ThreadView';
 import { TurnItem } from '../../src/components/Thread/TurnItem';
 import { SettingsView } from '../../src/components/Views/SettingsView';
 import { SkillsView } from '../../src/components/Views/SkillsView';
 import { Titlebar } from '../../src/components/Titlebar';
+import { SwarmMissionControl } from '../../src/components/Swarm/SwarmMissionControl';
+import { SwarmSummaryCard } from '../../src/components/Swarm/SwarmSummaryCard';
+import { THEME_PRESETS } from '../../src/shared/theme-presets';
 import { DEFAULT_APP_SETTINGS } from '../../src/state/defaults';
-import type { OllamaModelInfo, ThreadRecord, TurnRecord } from '../../src/shared/types';
+import type { OllamaModelInfo, SwarmSession, ThreadRecord, TurnRecord } from '../../src/shared/types';
 
 afterEach(() => {
   cleanup();
@@ -261,7 +266,9 @@ describe('SmolCode UI components', () => {
       />,
     );
 
-    expect(screen.getByText('Audit code quality & edge cases')).toBeInTheDocument();
+    expect(screen.getByAltText('SmolCode')).toBeInTheDocument();
+    expect(screen.getByText('SmolCode')).toBeInTheDocument();
+    expect(screen.getByText('DemoApp')).toBeInTheDocument();
     expect(screen.queryByText('Review local diff')).not.toBeInTheDocument();
 
     rerender(
@@ -1220,5 +1227,539 @@ describe('SmolCode UI components', () => {
     expect(screen.getByRole('menu', { name: 'Open workspace in' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('menu', { name: 'Open workspace in' })).not.toBeInTheDocument();
+  });
+
+  it('switches inference provider, manages API key, and switches Tool Call System in SettingsView', async () => {
+    const onSaveSettings = vi.fn(async () => {});
+    const onSetProviderApiKey = vi.fn(async () => ({
+      provider: 'gemini' as const,
+      hasKey: true,
+      maskedHint: 'AIza••••9999',
+    }));
+    const onClearProviderApiKey = vi.fn(async () => ({
+      provider: 'gemini' as const,
+      hasKey: false,
+    }));
+
+    const { rerender } = render(
+      <SettingsView
+        tab="models"
+        onChangeTab={vi.fn()}
+        settings={DEFAULT_APP_SETTINGS}
+        models={SAMPLE_MODELS}
+        providerStatuses={[
+          { provider: 'deepseek', hasKey: false },
+          { provider: 'gemini', hasKey: false },
+          { provider: 'openai', hasKey: false },
+        ]}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        mcpServers={[]}
+        onBack={vi.fn()}
+        onSaveSettings={onSaveSettings}
+        onRefreshModels={vi.fn(async () => {})}
+        onSetProviderApiKey={onSetProviderApiKey}
+        onClearProviderApiKey={onClearProviderApiKey}
+        onSaveMcpServer={vi.fn(async () => {})}
+        onDeleteMcpServer={vi.fn(async () => {})}
+        onTestMcpServer={vi.fn(async () => {})}
+      />,
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Gemini/i }));
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ inferenceProvider: 'gemini' });
+
+    const keyInput = screen.getByLabelText('Gemini API Key');
+    fireEvent.change(keyInput, { target: { value: 'AIzaSyTestKey9999' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save & Fetch' }));
+    });
+    expect(onSetProviderApiKey).toHaveBeenCalledWith('gemini', 'AIzaSyTestKey9999');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Codemode \(TS SDK\)/i }));
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ toolSystem: 'codemode' });
+
+    rerender(
+      <SettingsView
+        tab="models"
+        onChangeTab={vi.fn()}
+        settings={{ ...DEFAULT_APP_SETTINGS, inferenceProvider: 'gemini', toolSystem: 'codemode' }}
+        models={[
+          {
+            name: 'gemini-2.5-pro',
+            provider: 'gemini',
+            sizeBytes: 0,
+            parameterSize: 'Cloud',
+            quantizationLevel: 'API',
+            capabilities: { tools: true, thinking: true, vision: true },
+            contextLength: 1048576,
+          },
+        ]}
+        providerStatuses={[{ provider: 'gemini', hasKey: true, maskedHint: 'AIza••••9999' }]}
+        vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        mcpServers={[]}
+        onBack={vi.fn()}
+        onSaveSettings={onSaveSettings}
+        onRefreshModels={vi.fn(async () => {})}
+        onSetProviderApiKey={onSetProviderApiKey}
+        onClearProviderApiKey={onClearProviderApiKey}
+        onSaveMcpServer={vi.fn(async () => {})}
+        onDeleteMcpServer={vi.fn(async () => {})}
+        onTestMcpServer={vi.fn(async () => {})}
+      />,
+    );
+
+    expect(screen.getByText(/Connected · 1 model/i)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear Gemini API key' }));
+    });
+    expect(onClearProviderApiKey).toHaveBeenCalledWith('gemini');
+  });
+
+  it('scopes ComposerBar model list to active cloud provider, shows Codemode badge, and offers settings jump when key missing', () => {
+    const onUpdate = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    const cloudModels: OllamaModelInfo[] = [
+      {
+        name: 'deepseek-chat',
+        provider: 'deepseek',
+        sizeBytes: 0,
+        parameterSize: 'Cloud',
+        quantizationLevel: 'API',
+        capabilities: { tools: true, thinking: false, vision: false },
+        contextLength: 131072,
+      },
+      {
+        name: 'deepseek-reasoner',
+        provider: 'deepseek',
+        sizeBytes: 0,
+        parameterSize: 'Cloud',
+        quantizationLevel: 'API',
+        capabilities: { tools: true, thinking: true, vision: false },
+        contextLength: 131072,
+      },
+    ];
+
+    const { rerender } = render(
+      <ComposerBar
+        thread={{ ...SAMPLE_THREAD, mainModel: 'deepseek-chat', fastModel: 'deepseek-chat' }}
+        models={cloudModels}
+        vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
+        latestTelemetry={null}
+        inferenceProvider="deepseek"
+        toolSystem="codemode"
+        showAdvancedDualModel={true}
+        pinFastToCpu={false}
+        activeContextTokens={1200}
+        contextBudget={131072}
+        isBusy={false}
+        canSend={true}
+        followUpMode="queue"
+        recording={false}
+        transcribing={false}
+        onOpenModelSettings={onOpenSettings}
+        onToggleFollowUpMode={vi.fn()}
+        onToggleRecording={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onCompactThread={vi.fn()}
+        onUpdateThread={onUpdate}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+
+    // Fast Scout pill is hidden in Cloud mode
+    expect(screen.queryByTitle(/Fast Scout Model:/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTitle(/^Model:/i));
+    expect(screen.getByText('DeepSeek Models')).toBeInTheDocument();
+    expect(screen.getByText('Codemode')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('deepseek-reasoner'));
+    expect(onUpdate).toHaveBeenCalledWith({
+      mainModel: 'deepseek-reasoner',
+      fastModel: 'deepseek-reasoner',
+    });
+
+    // When no API key / models, clicking Open Model Settings jumps to Settings
+    rerender(
+      <ComposerBar
+        thread={{ ...SAMPLE_THREAD, mainModel: '' }}
+        models={[]}
+        vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
+        latestTelemetry={null}
+        inferenceProvider="openai"
+        toolSystem="smolcode"
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={0}
+        contextBudget={128000}
+        isBusy={false}
+        canSend={false}
+        followUpMode="queue"
+        recording={false}
+        transcribing={false}
+        onOpenModelSettings={onOpenSettings}
+        onToggleFollowUpMode={vi.fn()}
+        onToggleRecording={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onCompactThread={vi.fn()}
+        onUpdateThread={onUpdate}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle(/^Model:/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Model Settings' }));
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it('renders Antigravity centered NewThreadHero, Composer centered dock, SubagentLaneCard, and ModelsRoutingTab hybrid routing', () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <div>
+        <NewThreadHero
+          embedAboveComposer
+          project={{ id: 'p-hero', name: 'ArgonRepo', rootPath: 'C:/tmp/argon', createdAt: 1 }}
+          thread={SAMPLE_THREAD}
+          inferenceProvider="local"
+          toolSystem="auto"
+          skillsCount={3}
+          mcpCount={1}
+          onQuickPrompt={vi.fn()}
+          onOpenProject={vi.fn()}
+          onOpenModelSettings={vi.fn()}
+        />
+        <Composer
+          centered
+          thread={SAMPLE_THREAD}
+          models={SAMPLE_MODELS}
+          skills={[]}
+          vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+          latestTelemetry={null}
+          showAdvancedDualModel={false}
+          pinFastToCpu={false}
+          activeContextTokens={0}
+          contextBudget={16384}
+          onUpdateThread={vi.fn()}
+          onSendPrompt={vi.fn()}
+          onSteerThread={vi.fn()}
+          onEnqueuePrompt={vi.fn()}
+          onRemoveQueuedPrompt={vi.fn()}
+          onStopThread={vi.fn()}
+          onSlashAction={vi.fn()}
+          onAttachFiles={vi.fn()}
+          onOpenSkills={vi.fn()}
+        />
+        <SubagentLaneCard
+          run={{
+            id: 'sub-1',
+            parentTurnId: 'turn-1',
+            role: 'scout',
+            provider: 'local',
+            model: 'qwen3:1.7b',
+            status: 'ok',
+            tokensUsed: 420,
+            durationMs: 420,
+            worktreeBranch: 'smolcode/subagent-1',
+            summary: 'Located call sites cleanly',
+          }}
+        />
+        <SettingsView
+          tab="models"
+          onChangeTab={vi.fn()}
+          settings={{
+            ...DEFAULT_APP_SETTINGS,
+            inferenceProvider: 'anthropic',
+            toolSystem: 'auto',
+            hybridRouting: {
+              ...DEFAULT_APP_SETTINGS.hybridRouting!,
+              enabled: true,
+            },
+          }}
+          models={SAMPLE_MODELS}
+          providerStatuses={[
+            { provider: 'openai', hasKey: false },
+            { provider: 'deepseek', hasKey: false },
+            { provider: 'gemini', hasKey: false },
+            { provider: 'anthropic', hasKey: true },
+            { provider: 'openrouter', hasKey: false },
+          ]}
+          vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+          projects={[]}
+          activeProject={null}
+          mcpServers={[]}
+          onBack={vi.fn()}
+          onSaveSettings={onSave}
+          onRefreshModels={vi.fn(async () => {})}
+          onSetProviderApiKey={vi.fn(async () => {})}
+          onClearProviderApiKey={vi.fn(async () => {})}
+          onSaveMcpServer={vi.fn(async () => {})}
+          onDeleteMcpServer={vi.fn(async () => {})}
+          onTestMcpServer={vi.fn(async () => {})}
+        />
+      </div>,
+    );
+
+    expect(screen.getByAltText('SmolCode')).toBeInTheDocument();
+    expect(screen.getByText('SmolCode')).toBeInTheDocument();
+    expect(screen.getByText('ArgonRepo')).toBeInTheDocument();
+    expect(container.querySelector('.floating-composer-dock[data-centered="true"]')).toBeInTheDocument();
+
+    expect(screen.getByText('smolcode/subagent-1')).toBeInTheDocument();
+    expect(screen.getByText('Located call sites cleanly')).toBeInTheDocument();
+    expect(screen.getByText(/Hybrid Role Routing/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Anthropic/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Adaptive \(Auto\)/i })).toBeInTheDocument();
+  });
+
+  it('resets QuestionCard to Question 1 with clean selections when a follow-up grill-me question set arrives in the same turn', () => {
+    const onAnswer = vi.fn();
+    const round1: TurnRecord = {
+      id: 'turn-grill-1',
+      threadId: 't1',
+      role: 'assistant',
+      content: '',
+      createdAt: 10,
+      questionPrompt: {
+        id: 'qp-round-1',
+        question: 'First round Q1',
+        options: [{ label: 'Opt A1' }, { label: 'Opt A2' }],
+        allowCustom: false,
+        questions: [
+          {
+            id: 'q-1',
+            question: 'First round Q1',
+            options: [{ label: 'Opt A1' }, { label: 'Opt A2' }],
+            allowCustom: false,
+          },
+          {
+            id: 'q-2',
+            question: 'First round Q2',
+            options: [{ label: 'Opt B1' }, { label: 'Opt B2' }],
+            allowCustom: false,
+          },
+        ],
+      },
+    };
+
+    const { rerender } = render(
+      <TurnItem
+        turn={round1}
+        turnIndex={0}
+        isStreaming={true}
+        onRestoreSnapshot={vi.fn()}
+        onForkTurn={vi.fn()}
+        onApprovePlan={vi.fn()}
+        onAnswerQuestion={onAnswer}
+      />,
+    );
+
+    expect(screen.getByText('Question 1 of 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Opt A1'));
+    expect(screen.getByText('Question 2 of 2')).toBeInTheDocument();
+    expect(screen.getByText('First round Q2')).toBeInTheDocument();
+
+    // New follow-up question set arrives on the SAME turn
+    const round2: TurnRecord = {
+      ...round1,
+      questionPrompt: {
+        id: 'qp-round-2',
+        question: 'Second round Q1',
+        options: [{ label: 'Opt C1' }, { label: 'Opt C2' }],
+        allowCustom: false,
+        questions: [
+          {
+            id: 'q-1',
+            question: 'Second round Q1',
+            options: [{ label: 'Opt C1' }, { label: 'Opt C2' }],
+            allowCustom: false,
+          },
+          {
+            id: 'q-2',
+            question: 'Second round Q2',
+            options: [{ label: 'Opt D1' }, { label: 'Opt D2' }],
+            allowCustom: false,
+          },
+          {
+            id: 'q-3',
+            question: 'Second round Q3',
+            options: [{ label: 'Opt E1' }, { label: 'Opt E2' }],
+            allowCustom: false,
+          },
+        ],
+      },
+    };
+
+    rerender(
+      <TurnItem
+        turn={round2}
+        turnIndex={0}
+        isStreaming={true}
+        onRestoreSnapshot={vi.fn()}
+        onForkTurn={vi.fn()}
+        onApprovePlan={vi.fn()}
+        onAnswerQuestion={onAnswer}
+      />,
+    );
+
+    expect(screen.getByText('Question 1 of 3')).toBeInTheDocument();
+    expect(screen.getByText('Second round Q1')).toBeInTheDocument();
+    expect(screen.queryByText('Second round Q3')).not.toBeInTheDocument();
+  });
+
+  it('renders SwarmSummaryCard, SwarmMissionControl tabs (Overview, Board, Workers, Timeline), and 21 theme presets', () => {
+    const swarm: SwarmSession = {
+      id: 'sw-1',
+      threadId: 't1',
+      turnId: 'turn-sw',
+      title: 'UI Polish Swarm',
+      status: 'completed',
+      plan: {
+        goalTitle: 'Polish components & verify tests',
+        goalLine: 'Audit CSS and add unit coverage.',
+        threads: [
+          {
+            id: 't-ui',
+            title: 'Component Polish',
+            goal: 'Update styling tokens',
+            workerNames: ['css-coder'],
+          },
+        ],
+        tasks: { 'css-coder': 'Update tokens.css' },
+      },
+      workers: [
+        {
+          id: 'w-1',
+          name: 'css-coder',
+          role: 'coder',
+          brief: 'Update tokens.css',
+          workspaceMode: 'worktree',
+          model: 'deepseek-reasoner',
+          provider: 'deepseek',
+          status: 'done',
+          threadGroupId: 't-ui',
+          worktreeBranch: 'smolcode/t1-css',
+          modifiedFiles: ['src/styles/tokens.css'],
+          mergeStatus: 'pending',
+          tokensUsed: 1420,
+          durationMs: 2400,
+          stepsCompleted: 3,
+          toolCalls: [
+            {
+              id: 'tc-1',
+              toolName: 'patch_hashline',
+              summary: 'tokens.css',
+              argsPreview: '{}',
+              status: 'ok',
+              durationMs: 22,
+            },
+          ],
+          summary: 'Updated 21 themes.',
+          createdAt: 1,
+          updatedAt: 2,
+        },
+      ],
+      messages: [
+        {
+          id: 'm-1',
+          timestamp: 1000,
+          from: 'coordinator',
+          to: '@css-coder',
+          kind: 'brief',
+          content: 'Update theme tokens.',
+          workerId: 'w-1',
+        },
+        {
+          id: 'm-2',
+          timestamp: 2000,
+          from: 'css-coder',
+          to: '@coordinator',
+          kind: 'result',
+          content: 'Updated 21 themes cleanly.',
+          workerId: 'w-1',
+        },
+      ],
+      timeline: [
+        {
+          id: 'ev-1',
+          timestamp: 1000,
+          kind: 'init',
+          actor: 'coordinator',
+          summary: 'Initialized swarm',
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 2,
+    };
+
+    const onOpen = vi.fn();
+    render(<SwarmSummaryCard swarm={swarm} onOpenMissionControl={onOpen} />);
+    expect(screen.getByText('Polish components & verify tests')).toBeInTheDocument();
+    expect(screen.getByText('1 diff ready')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Mission Control/i }));
+    expect(onOpen).toHaveBeenCalledWith('turn-sw');
+
+    render(
+      <SwarmMissionControl
+        swarm={swarm}
+        width={390}
+        onClose={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+
+    const missionControl = screen.getByLabelText('Swarm Mission Control');
+    expect(within(missionControl).getByText('Component Polish')).toBeInTheDocument();
+    fireEvent.click(within(missionControl).getByRole('tab', { name: /Board/i }));
+    expect(within(missionControl).getByText('Updated 21 themes cleanly.')).toBeInTheDocument();
+
+    fireEvent.click(within(missionControl).getByRole('tab', { name: /Workers/i }));
+    expect(within(missionControl).getByText('smolcode/t1-css')).toBeInTheDocument();
+    expect(within(missionControl).getByRole('button', { name: /View Diff/i })).toBeInTheDocument();
+
+    fireEvent.click(within(missionControl).getByRole('tab', { name: /Timeline/i }));
+    expect(within(missionControl).getByText('Initialized swarm')).toBeInTheDocument();
+
+    expect(THEME_PRESETS.length).toBe(21);
+    const onSave = vi.fn(async () => {});
+    render(
+      <SettingsView
+        tab="appearance"
+        onChangeTab={vi.fn()}
+        settings={DEFAULT_APP_SETTINGS}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        mcpServers={[]}
+        onBack={vi.fn()}
+        onSaveSettings={onSave}
+        onRefreshModels={vi.fn(async () => {})}
+        onSaveMcpServer={vi.fn(async () => {})}
+        onDeleteMcpServer={vi.fn(async () => {})}
+        onTestMcpServer={vi.fn(async () => {})}
+      />,
+    );
+
+    expect(screen.getByText('Tokyo Night')).toBeInTheDocument();
+    expect(screen.getByText('Claude Warm')).toBeInTheDocument();
+    expect(screen.getByText('Antigravity Void')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Tokyo Night'));
+    expect(onSave).toHaveBeenCalledWith({
+      themePreset: 'tokyo-night',
+      theme: 'dark',
+    });
   });
 });

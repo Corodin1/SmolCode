@@ -1,18 +1,21 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowDown, Code2, FolderOpen, Search, Sparkles, Zap } from 'lucide-react';
+import { ArrowDown } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   ApprovalDecision,
   ApprovalRequest,
   GeneratedImageRecord,
+  HybridRoutingPolicy,
+  InferenceProvider,
   ProjectRecord,
   ThreadRecord,
   ToolCallLog,
+  ToolSystemMode,
   TurnRecord,
 } from '../../shared/types';
-import { CodexLogo } from '../Brand/CodexLogo';
 import { FrostedSurface } from '../Common/FrostedSurface';
 import { ApprovalCard } from './ApprovalCard';
+import { NewThreadHero } from './NewThreadHero';
 import { TurnItem } from './TurnItem';
 
 interface ThreadViewProps {
@@ -20,8 +23,15 @@ interface ThreadViewProps {
   thread: ThreadRecord | null;
   turns: TurnRecord[];
   approvals: ApprovalRequest[];
+  inferenceProvider?: InferenceProvider;
+  toolSystem?: ToolSystemMode;
+  hybridRouting?: HybridRoutingPolicy;
+  skillsCount?: number;
+  mcpCount?: number;
   onQuickPrompt: (prompt: string) => void;
   onOpenProject: () => void;
+  onOpenModelSettings?: () => void;
+  onToggleInteractionMode?: () => void;
   onResolveApproval: (requestId: string, decision: ApprovalDecision) => void;
   onRestoreSnapshot: (turnId: string) => void;
   onForkTurn: (turnId: string) => void;
@@ -39,37 +49,7 @@ interface ThreadViewProps {
   onSaveGeneratedImage?: (image: GeneratedImageRecord) => Promise<void> | void;
   onCopyGeneratedImage?: (image: GeneratedImageRecord) => Promise<boolean> | boolean | void;
   onReuseImagePrompt?: (prompt: string) => void;
-}
-
-const STARTER_PROMPTS = [
-  {
-    icon: Code2,
-    title: 'Explain codebase architecture',
-    subtitle: 'Map modules, entry points, and core flows',
-    prompt: 'Map the key modules, entry points, and data flow of this project.',
-  },
-  {
-    icon: Zap,
-    title: 'Find & fix bugs',
-    subtitle: 'Run checks, diagnose failures, and patch cleanly',
-    prompt: 'Run project checks/tests, diagnose any failures, and apply minimal fixes.',
-  },
-  {
-    icon: Search,
-    title: 'Audit code quality & edge cases',
-    subtitle: 'Inspect key files for bugs, types, and error handling',
-    prompt: 'Inspect the core modules in this project for bugs, edge cases, and missing checks.',
-  },
-  {
-    icon: Sparkles,
-    title: 'Plan a new feature',
-    subtitle: 'Outline a concrete step-by-step plan first',
-    prompt: 'Inspect the relevant architecture and propose a step-by-step plan before editing.',
-  },
-];
-
-function CodexEmblem() {
-  return <CodexLogo size={26} variant="glyph" />;
+  onOpenSwarm?: (turnId: string) => void;
 }
 
 export function ThreadView({
@@ -77,8 +57,15 @@ export function ThreadView({
   thread,
   turns,
   approvals,
+  inferenceProvider,
+  toolSystem,
+  hybridRouting,
+  skillsCount,
+  mcpCount,
   onQuickPrompt,
   onOpenProject,
+  onOpenModelSettings,
+  onToggleInteractionMode,
   onResolveApproval,
   onRestoreSnapshot,
   onForkTurn,
@@ -91,6 +78,7 @@ export function ThreadView({
   onSaveGeneratedImage,
   onCopyGeneratedImage,
   onReuseImagePrompt,
+  onOpenSwarm,
 }: ThreadViewProps) {
   'use no memo';
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -265,166 +253,21 @@ export function ThreadView({
     }
   };
 
-  if (!project || !thread) {
+  if (!project || !thread || turns.length === 0) {
     return (
-      <div
-        className="empty-hero-stage"
-        style={{
-          flex: 1,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '24px 24px calc(var(--composer-dock-height, 136px) + 28px)',
-          position: 'relative',
-          overflow: 'hidden',
-        }}
-      >
-        <div className="empty-hero-glow" aria-hidden="true" />
-        <div style={{ maxWidth: 420, textAlign: 'center', position: 'relative', zIndex: 1 }}>
-          <div
-            style={{
-              width: 48,
-              height: 48,
-              margin: '0 auto 16px',
-              borderRadius: 14,
-              border: '1px solid var(--border-default)',
-              background: 'var(--bg-surface)',
-              boxShadow: 'inset 0 1px 0 var(--surface-sheen)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: 'var(--text-primary)',
-            }}
-          >
-            <CodexEmblem />
-          </div>
-          <h1 style={{ margin: '0 0 8px', fontSize: 23, fontWeight: 600, letterSpacing: '-0.025em' }}>
-            Let’s build
-          </h1>
-          <p style={{ margin: '0 0 20px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
-            Open a project folder to start exploring files, planning features, and shipping edits locally.
-          </p>
-          <button
-            type="button"
-            className="pressable codex-primary-btn"
-            onClick={onOpenProject}
-            style={{
-              height: 36,
-              padding: '0 18px',
-              borderRadius: 10,
-              border: 'none',
-              background: 'var(--accent-primary)',
-              color: 'var(--accent-primary-fg)',
-              fontSize: 13.5,
-              fontWeight: 500,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 8,
-            }}
-          >
-            <FolderOpen size={15} aria-hidden="true" />
-            <span>Open project folder</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  if (turns.length === 0) {
-    return (
-      <div
-        className="empty-hero-stage"
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: '24px 24px calc(var(--composer-dock-height, 136px) + 28px)',
-          position: 'relative',
-        }}
-      >
-        <div className="empty-hero-glow" aria-hidden="true" />
-        <div style={{ width: '100%', maxWidth: 680, position: 'relative', zIndex: 1 }}>
-          <div style={{ marginBottom: 24, display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 10,
-                  border: '1px solid var(--border-default)',
-                  background: 'var(--bg-surface)',
-                  boxShadow: 'inset 0 1px 0 var(--surface-sheen)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <CodexEmblem />
-              </div>
-              <div>
-                <h2 style={{ margin: 0, fontSize: 23, fontWeight: 600, letterSpacing: '-0.025em' }}>
-                  Let’s build
-                </h2>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span className="codex-pill" style={{ height: 24, fontSize: 12 }}>
-                <FolderOpen size={12} aria-hidden="true" />
-                <span>{project.name}</span>
-              </span>
-              {thread.interactionMode === 'plan' && (
-                <span
-                  className="codex-pill"
-                  style={{
-                    height: 24,
-                    fontSize: 11.5,
-                    color: 'var(--accent-blue)',
-                    borderColor: 'var(--accent-blue)',
-                  }}
-                >
-                  Plan mode
-                </span>
-              )}
-            </div>
-          </div>
-
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-              gap: 10,
-            }}
-          >
-            {STARTER_PROMPTS.map((item, idx) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.title}
-                  type="button"
-                  className="codex-starter-card pressable hover-surface stagger-item"
-                  onClick={() => onQuickPrompt(item.prompt)}
-                  style={{
-                    '--stagger-index': idx,
-                  } as React.CSSProperties}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-                    <Icon size={14} style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                    <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)' }}>
-                      {item.title}
-                    </span>
-                  </div>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                    {item.subtitle}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      <NewThreadHero
+        project={project}
+        thread={thread}
+        inferenceProvider={inferenceProvider}
+        toolSystem={toolSystem}
+        hybridRouting={hybridRouting}
+        skillsCount={skillsCount}
+        mcpCount={mcpCount}
+        onQuickPrompt={onQuickPrompt}
+        onOpenProject={onOpenProject}
+        onOpenModelSettings={onOpenModelSettings}
+        onToggleInteractionMode={onToggleInteractionMode}
+      />
     );
   }
 
@@ -495,6 +338,7 @@ export function ThreadView({
                     onSaveGeneratedImage={onSaveGeneratedImage}
                     onCopyGeneratedImage={onCopyGeneratedImage}
                     onReuseImagePrompt={onReuseImagePrompt}
+                    onOpenSwarm={onOpenSwarm}
                     onResizeRow={remeasureRow}
                   />
                 </div>

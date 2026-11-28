@@ -23,6 +23,7 @@ import {
 } from './GeneratedImageCard';
 import { PlanCard } from './PlanCard';
 import { QuestionCard } from './QuestionCard';
+import { SwarmSummaryCard } from '../Swarm/SwarmSummaryCard';
 
 interface TurnItemProps {
   turn: TurnRecord;
@@ -46,6 +47,7 @@ interface TurnItemProps {
   onSaveGeneratedImage?: (image: GeneratedImageRecord) => Promise<void> | void;
   onCopyGeneratedImage?: (image: GeneratedImageRecord) => Promise<boolean> | boolean | void;
   onReuseImagePrompt?: (prompt: string) => void;
+  onOpenSwarm?: (turnId: string) => void;
   onResizeRow?: (turnIndex: number) => void;
   onLayoutChange?: () => void;
 }
@@ -160,6 +162,7 @@ export function TurnItem({
   onSaveGeneratedImage,
   onCopyGeneratedImage,
   onReuseImagePrompt,
+  onOpenSwarm,
   onResizeRow,
   onLayoutChange,
 }: TurnItemProps) {
@@ -188,7 +191,17 @@ export function TurnItem({
     return () => clearInterval(timer);
   }, [isStreaming, turn.createdAt]);
 
-  const thinkingOpen = thinkingOverride ?? (isStreaming && !turn.content);
+  const thinkingPref =
+    typeof document !== 'undefined'
+      ? document.documentElement.getAttribute('data-thinking-display')
+      : null;
+  const thinkingOpen =
+    thinkingOverride ??
+    (thinkingPref === 'always'
+      ? true
+      : thinkingPref === 'collapsed'
+        ? false
+        : isStreaming && !turn.content);
 
   const segments = useMemo(() => {
     if (!turn.content) return [];
@@ -393,6 +406,7 @@ export function TurnItem({
 
       {turn.questionPrompt && (
         <QuestionCard
+          key={turn.questionPrompt.id}
           prompt={turn.questionPrompt}
           onSubmitAnswer={(answers, answersByQuestion) =>
             onAnswerQuestion?.(
@@ -410,6 +424,13 @@ export function TurnItem({
           plan={turn.plan}
           disabled={isStreaming}
           onApproveAndImplement={() => onApprovePlan?.(turn.id)}
+        />
+      )}
+
+      {turn.swarm && (
+        <SwarmSummaryCard
+          swarm={turn.swarm}
+          onOpenMissionControl={(tid) => onOpenSwarm?.(tid)}
         />
       )}
 
@@ -493,7 +514,7 @@ export function TurnItem({
           )}
 
           {turn.telemetry && (
-            <span className="mono tabular-nums" style={{ fontSize: 11 }}>
+            <span className="mono tabular-nums codex-turn-telemetry" style={{ fontSize: 11 }}>
               {turn.telemetry.mainModelUsed.split(':')[0]} · {turn.telemetry.evalTokensPerSec} tok/s
             </span>
           )}

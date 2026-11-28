@@ -5,7 +5,7 @@ import {
   formatEffortSystemDirective,
   getEffortProfile,
 } from '../../electron/ollama/effort-profiles';
-import { VramScheduler } from '../../electron/ollama/vram-scheduler';
+import { VramScheduler, computeAdaptiveNumCtx } from '../../electron/ollama/vram-scheduler';
 import { DEFAULT_APP_SETTINGS } from '../../electron/store/database';
 
 describe('VRAM Scheduler & Effort Profiles', () => {
@@ -135,5 +135,57 @@ describe('VRAM Scheduler & Effort Profiles', () => {
     expect(first.action).toBe('allow');
     expect(secondDifferent.action).toBe('allow');
     expect(duplicate.action).toBe('pivot');
+  });
+
+  it('runs cloud lanes independently from gpu:local serialization and computes adaptive num_ctx', async () => {
+    const scheduler = new VramScheduler(new OllamaClient('http://127.0.0.1:11434'));
+
+    // Cloud lane must not wait behind a blocked gpu:local turn
+    let releaseLocal!: () => void;
+    const localTurn = scheduler.enqueueTurn(
+      'local-t1',
+      0,
+      () =>
+        new Promise<void>((res) => {
+          releaseLocal = res;
+        }),
+      'gpu:local',
+    );
+
+    let cloudFinished = false;
+    const cloudTurn = scheduler.enqueueTurn(
+      'cloud-t1',
+      0,
+      async () => {
+        cloudFinished = true;
+      },
+      'cloud:anthropic',
+    );
+
+    await cloudTurn;
+    expect(cloudFinished).toBe(true);
+    releaseLocal();
+    await localTurn;
+
+    // Adaptive num_ctx scales up above baseEffortCtx when prompt requires it, and downshifts under tight VRAM
+    expect(
+      computeAdaptiveNumCtx({
+        requiredTokens: 9000,
+        headroomTokens: 4000,
+        baseEffortCtx: 8192,
+        maxCtx: 32768,
+      }),
+    ).toBe(16384);
+
+    expect(
+      computeAdaptiveNumCtx({
+        requiredTokens: 3000,
+        headroomTokens: 2048,
+        baseEffortCtx: 24576,
+        maxCtx: 32768,
+        freeVramMb: 1200,
+        paramsB: 9,
+      }),
+    ).toBeLessThanOrEqual(16384);
   });
 });

@@ -6,17 +6,76 @@ export type ApprovalPolicy = 'read-only' | 'auto' | 'full-access';
 
 export type VramScheduleMode = 'stage-batched' | 'cpu-pin-fast' | 'strict-role-split';
 
+export type LocalOpenAiPreset = 'llamacpp' | 'lmstudio' | 'vllm' | 'custom-local';
+
+export type CloudProvider = 'anthropic' | 'deepseek' | 'gemini' | 'openai' | 'openrouter';
+
+export type InferenceProvider = 'local' | LocalOpenAiPreset | CloudProvider;
+
+export type ToolSystemMode = 'auto' | 'smolcode' | 'codemode';
+
+export interface RoleRouteConfig {
+  provider: InferenceProvider;
+  model: string;
+}
+
+export interface HybridRoutingPolicy {
+  enabled: boolean;
+  scout: RoleRouteConfig;
+  main: RoleRouteConfig;
+  verify: RoleRouteConfig;
+  escalateOnStall: boolean;
+}
+
+export interface ProviderKeyStatus {
+  provider: CloudProvider;
+  hasKey: boolean;
+  maskedHint?: string;
+  baseUrl?: string;
+}
+
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ThemePreset =
   | 'obsidian'
   | 'midnight'
   | 'graphite'
+  | 'high-contrast'
+  | 'antigravity-void'
+  | 'claude-dark'
+  | 'tokyo-night'
+  | 'catppuccin-mocha'
+  | 'nord'
+  | 'rose-pine'
+  | 'gruvbox-dark'
+  | 'dracula'
+  | 'one-dark'
+  | 'solarized-dark'
+  | 'vesper'
   | 'alabaster'
   | 'warm-paper'
-  | 'high-contrast';
+  | 'claude-warm'
+  | 'catppuccin-latte'
+  | 'rose-pine-dawn'
+  | 'solarized-light';
 
-export type AccentColor = 'default' | 'blue' | 'emerald' | 'violet' | 'amber' | 'rose';
+export type AccentColor =
+  | 'default'
+  | 'blue'
+  | 'emerald'
+  | 'violet'
+  | 'amber'
+  | 'rose'
+  | 'cyan'
+  | 'coral';
+
+export type CodeFontFamily = 'jetbrains' | 'cascadia' | 'fira' | 'sf-mono' | 'system';
+
+export type MessageStyle = 'editorial' | 'bubbles' | 'compact';
+
+export type ToolTimelineStyle = 'grouped' | 'expanded' | 'minimal';
+
+export type ThinkingDisplayMode = 'auto' | 'always' | 'collapsed';
 
 export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 
@@ -107,6 +166,14 @@ export interface OllamaModelInfo {
     vision: boolean;
   };
   contextLength: number;
+  provider?: InferenceProvider;
+  displayName?: string;
+}
+
+export interface ProviderModelCatalogResult {
+  provider: InferenceProvider;
+  models: OllamaModelInfo[];
+  error?: string;
 }
 
 export interface LoadedOllamaModel {
@@ -172,6 +239,130 @@ export interface ThreadRecord {
 
 export type ToolStatus = 'running' | 'ok' | 'error' | 'denied';
 
+export interface DiagnosticIssue {
+  filePath: string;
+  line: number;
+  column: number;
+  severity: 'error' | 'warning';
+  code?: string | number;
+  message: string;
+  source: 'tsc' | 'eslint' | 'tree-sitter' | 'cargo' | 'python';
+}
+
+export interface SubagentRunRecord {
+  id: string;
+  parentTurnId: string;
+  role: 'scout' | 'verifier' | 'worker';
+  model: string;
+  provider: InferenceProvider;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  status: 'running' | 'ok' | 'error' | 'merged' | 'discarded';
+  summary: string;
+  tokensUsed: number;
+  durationMs: number;
+  modifiedFiles?: string[];
+}
+
+export type SwarmWorkerRole = 'scout' | 'researcher' | 'coder' | 'verifier' | 'reviewer';
+
+export type SwarmWorkerStatus =
+  | 'queued'
+  | 'working'
+  | 'waiting'
+  | 'done'
+  | 'error'
+  | 'killed';
+
+export type SwarmWorkspaceMode = 'worktree' | 'shared';
+
+export interface SwarmThreadGroup {
+  id: string;
+  title: string;
+  goal: string;
+  workerNames: string[];
+}
+
+export interface SwarmPlan {
+  goalTitle: string;
+  goalLine: string;
+  threads: SwarmThreadGroup[];
+  tasks: Record<string, string>;
+}
+
+export interface SwarmWorkerRecord {
+  id: string;
+  name: string;
+  role: SwarmWorkerRole;
+  brief: string;
+  workspaceMode: SwarmWorkspaceMode;
+  model: string;
+  provider: InferenceProvider;
+  status: SwarmWorkerStatus;
+  threadGroupId?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  modifiedFiles?: string[];
+  mergeStatus?: 'pending' | 'merged' | 'discarded' | 'conflict';
+  mergeError?: string;
+  tokensUsed: number;
+  durationMs: number;
+  stepsCompleted: number;
+  currentAction?: string;
+  toolCalls: ToolCallLog[];
+  liveContent?: string;
+  summary?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SwarmBoardMessage {
+  id: string;
+  timestamp: number;
+  from: string;
+  to: string;
+  kind: 'brief' | 'update' | 'question' | 'blocker' | 'result' | 'user';
+  content: string;
+  workerId?: string;
+}
+
+export interface SwarmTimelineEvent {
+  id: string;
+  timestamp: number;
+  kind: 'init' | 'spawn' | 'message' | 'edit' | 'verify' | 'merge' | 'discard' | 'kill' | 'done' | 'error';
+  actor: string;
+  summary: string;
+  detail?: string;
+}
+
+export interface SwarmSession {
+  id: string;
+  threadId: string;
+  turnId: string;
+  title: string;
+  status: 'running' | 'completed' | 'aborted';
+  plan?: SwarmPlan;
+  workers: SwarmWorkerRecord[];
+  messages: SwarmBoardMessage[];
+  timeline: SwarmTimelineEvent[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface SwarmWorktreeDiffResult {
+  changedFiles: string[];
+  patchText: string;
+  worktreeBranch?: string;
+}
+
+export interface ProviderCacheStats {
+  cachedInputTokens: number;
+  cacheWriteTokens: number;
+  uncachedInputTokens: number;
+  estimatedCostUsd: number;
+  cacheSource: 'provider-reported' | 'kv-slot-estimated';
+}
+
 export interface ToolCallLog {
   id: string;
   toolName: string;
@@ -184,6 +375,8 @@ export interface ToolCallLog {
   filePath?: string;
   linesAdded?: number;
   linesRemoved?: number;
+  subagentRun?: SubagentRunRecord;
+  diagnostics?: DiagnosticIssue[];
 }
 
 export interface PlanStep {
@@ -281,8 +474,14 @@ export interface TelemetrySnapshot {
   tokensSavedByAst: number;
   tokensSavedByHashline: number;
   tokensSavedByFolding: number;
+  tokensSavedByTrigram?: number;
   activeContextTokens: number;
   contextBudget: number;
+  adaptiveNumCtx?: number;
+  vramSpillDetected?: boolean;
+  diagnosticsMs?: number;
+  subagentCount?: number;
+  cacheStats?: ProviderCacheStats;
   stageTimingsMs: {
     prefetch: number;
     scout: number;
@@ -306,6 +505,7 @@ export interface TurnRecord {
   ledger?: WorkingMemoryLedger;
   telemetry?: TelemetrySnapshot;
   generatedImages?: GeneratedImageRecord[];
+  swarm?: SwarmSession;
   snapshotId?: string | null;
   createdAt: number;
 }
@@ -372,6 +572,15 @@ export interface ProjectEnvironment {
 }
 
 export interface AppSettings {
+  inferenceProvider: InferenceProvider;
+  toolSystem: ToolSystemMode;
+  cloudBaseUrls: Partial<Record<CloudProvider, string>>;
+  localServerUrls?: Partial<Record<LocalOpenAiPreset, string>>;
+  defaultModelByProvider: Partial<Record<InferenceProvider, string>>;
+  hybridRouting?: HybridRoutingPolicy;
+  adaptiveNumCtx?: boolean;
+  useDiagnosticDaemon?: boolean;
+  useWorktreeIsolation?: boolean;
   ollamaBaseUrl: string;
   vramScheduleMode: VramScheduleMode;
   pinFastToCpu: boolean;
@@ -382,6 +591,13 @@ export interface AppSettings {
   fontSize: FontSizeScale;
   glassIntensity: GlassIntensity;
   reduceMotion: boolean;
+  codeFont?: CodeFontFamily;
+  messageStyle?: MessageStyle;
+  toolTimelineStyle?: ToolTimelineStyle;
+  thinkingDisplay?: ThinkingDisplayMode;
+  showTokenTelemetry?: boolean;
+  showSwarmPaneAuto?: boolean;
+  sendOnEnter?: boolean;
   defaultMainModel: string;
   defaultFastModel: string;
   defaultEffort: EffortLevel;
@@ -435,6 +651,9 @@ export type AgentStreamEvent =
   | { type: 'turn_error'; threadId: string; turnId: string; message: string }
   | { type: 'image_generated'; threadId: string; turnId: string; image: GeneratedImageRecord }
   | { type: 'image_model_download_progress'; progress: ImageModelDownloadProgress }
+  | { type: 'swarm_updated'; threadId: string; turnId: string; swarm: SwarmSession }
+  | { type: 'swarm_message'; threadId: string; turnId: string; message: SwarmBoardMessage }
+  | { type: 'swarm_worker_updated'; threadId: string; turnId: string; worker: SwarmWorkerRecord }
   | { type: 'queue_updated'; activeThreadId: string | null; queuedThreadIds: string[] };
 
 export interface SmolCodeApi {
@@ -442,6 +661,10 @@ export interface SmolCodeApi {
   getSettings(): Promise<AppSettings>;
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
   listOllamaModels(): Promise<OllamaModelInfo[]>;
+  getProviderStatuses(): Promise<ProviderKeyStatus[]>;
+  setProviderApiKey(provider: CloudProvider, apiKey: string): Promise<ProviderKeyStatus>;
+  clearProviderApiKey(provider: CloudProvider): Promise<ProviderKeyStatus>;
+  fetchProviderModels(provider?: InferenceProvider): Promise<ProviderModelCatalogResult>;
   getVramStatus(): Promise<VramStatus>;
   openInEditor(
     targetPath: string,
@@ -592,6 +815,34 @@ export interface SmolCodeApi {
     presetId: ImageModelPresetId,
   ): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
   pickLocalImageFile(kind: 'binary' | 'model' | 'vae'): Promise<string | null>;
+
+  // Swarm Mission Control
+  getSwarmWorktreeDiff(
+    threadId: string,
+    turnId: string,
+    workerId: string,
+  ): Promise<SwarmWorktreeDiffResult>;
+  mergeSwarmWorktree(
+    threadId: string,
+    turnId: string,
+    workerId: string,
+  ): Promise<{ ok: boolean; mergedFiles: string[]; error?: string }>;
+  discardSwarmWorktree(
+    threadId: string,
+    turnId: string,
+    workerId: string,
+  ): Promise<{ ok: boolean }>;
+  killSwarmWorker(
+    threadId: string,
+    turnId: string,
+    workerId: string,
+  ): Promise<{ ok: boolean }>;
+  postSwarmMessage(input: {
+    threadId: string;
+    turnId: string;
+    to: string;
+    content: string;
+  }): Promise<{ ok: boolean }>;
 
   // Subscriptions
   onAgentEvent(cb: (event: AgentStreamEvent) => void): () => void;

@@ -41,10 +41,20 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
     [prompt],
   );
 
+  const [trackedPromptId, setTrackedPromptId] = useState(prompt.id);
   const [activeIdx, setActiveIdx] = useState(0);
   const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
   const [customOpenMap, setCustomOpenMap] = useState<Record<string, boolean>>({});
   const [customTextMap, setCustomTextMap] = useState<Record<string, string>>({});
+
+  // Reset pagination & selections whenever a new question set arrives in the same turn
+  if (trackedPromptId !== prompt.id) {
+    setTrackedPromptId(prompt.id);
+    setActiveIdx(0);
+    setSelectedMap({});
+    setCustomOpenMap({});
+    setCustomTextMap({});
+  }
 
   const answered = Boolean(prompt.answer && prompt.answer.length > 0);
   const clampedIdx = Math.min(activeIdx, Math.max(0, items.length - 1));
@@ -223,7 +233,7 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
               const isSelected = selectedForCurrent.includes(opt.label);
               return (
                 <button
-                  key={opt.label}
+                  key={`${current.id}:${optIdx}:${opt.label}`}
                   type="button"
                   role={isMultiSelect ? 'checkbox' : 'radio'}
                   aria-checked={isSelected}

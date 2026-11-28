@@ -227,3 +227,61 @@ export function retrieveRelevantTargets(
     .sort((a, b) => b.score - a.score || a.filePath.localeCompare(b.filePath))
     .slice(0, limit);
 }
+
+/**
+ * Expands a matched file/symbol into its 1-hop graph neighborhood (importers, imports, and
+ * cross-file symbol callers) for single-shot context sufficiency on small models.
+ */
+export function getSymbolNeighborhood(
+  index: RepoIndex,
+  filePath: string,
+  symbolName?: string,
+  indexer?: { queryCallers(projectId: string, symbolName: string, limit?: number): Array<{ fromFile: string; fromSymbol: string; line: number; refKind: string }> },
+  limit = 6,
+): Array<{ filePath: string; reason: string; symbolName?: string; startLine?: number; endLine?: number }> {
+  const out: Array<{ filePath: string; reason: string; symbolName?: string; startLine?: number; endLine?: number }> = [];
+  const seen = new Set<string>([filePath]);
+
+  if (symbolName && indexer) {
+    const shortSym = symbolName.split('.').pop() ?? symbolName;
+    const refs = indexer.queryCallers(index.projectId, shortSym, 12);
+    for (const ref of refs) {
+      if (seen.has(ref.fromFile)) continue;
+      seen.add(ref.fromFile);
+      out.push({
+        filePath: ref.fromFile,
+        reason: `${ref.refKind} ${shortSym} at L${ref.line}`,
+        ...(ref.fromSymbol !== '<module>' ? { symbolName: ref.fromSymbol } : { startLine: Math.max(1, ref.line - 12), endLine: ref.line + 20 }),
+      });
+      if (out.length >= limit) return out;
+    }
+  }
+
+  for (const imp of index.adjacency.get(filePath) ?? []) {
+    if (seen.has(imp)) continue;
+    seen.add(imp);
+    const info = index.files.get(imp);
+    out.push({
+      filePath: imp,
+      reason: `imported by ${filePath}`,
+      startLine: 1,
+      endLine: Math.min(60, Math.max(1, info?.lineCount ?? 60)),
+    });
+    if (out.length >= limit) return out;
+  }
+
+  for (const rev of index.reverseAdj.get(filePath) ?? []) {
+    if (seen.has(rev)) continue;
+    seen.add(rev);
+    const info = index.files.get(rev);
+    out.push({
+      filePath: rev,
+      reason: `imports ${filePath}`,
+      startLine: 1,
+      endLine: Math.min(60, Math.max(1, info?.lineCount ?? 60)),
+    });
+    if (out.length >= limit) return out;
+  }
+
+  return out;
+}

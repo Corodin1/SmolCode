@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { applyFuzzyPatch } from '../intel/fuzzy-patch';
 import {
   applyHashlineEdits,
@@ -240,6 +241,7 @@ export function runRepoSearch(
   pathPrefix?: string,
   maxHits = 30,
   readLines?: (relPath: string) => string[] | null,
+  trigramCandidates?: string[] | null,
 ): string {
   const q = query.trim();
   if (!q) return 'Empty search query.';
@@ -253,9 +255,13 @@ export function runRepoSearch(
 
   const hits: string[] = [];
   const normPrefix = pathPrefix?.replace(/\\/g, '/').replace(/^\/+/, '');
+  const isPureLiteral = !/[\\^$.*+?()[\]{}|]/.test(q);
+  const candidateSet =
+    isPureLiteral && Array.isArray(trigramCandidates) ? new Set(trigramCandidates) : null;
 
   for (const [relPath, info] of index.files) {
     if (normPrefix && !relPath.startsWith(normPrefix)) continue;
+    if (candidateSet && !candidateSet.has(relPath)) continue;
 
     // Match symbol names directly first
     for (const sym of info.symbols) {
@@ -284,6 +290,19 @@ export function runRepoSearch(
   return hits.length > 0 ? hits.join('\n') : `No matches found for "${query}".`;
 }
 
+function assertValidFileTarget(
+  rawFilePath: string,
+  relPath: string,
+  absPath: string,
+): void {
+  if (!rawFilePath.trim() || !relPath || relPath === '.') {
+    throw new Error('Invalid filePath: expected a non-empty file path inside workspace.');
+  }
+  if (existsSync(absPath) && statSync(absPath).isDirectory()) {
+    throw new Error(`Invalid filePath "${relPath}": path is a directory, expected a file.`);
+  }
+}
+
 export function runReadSymbol(
   index: RepoIndex,
   indexer: RepoIndexer,
@@ -294,6 +313,7 @@ export function runReadSymbol(
   if (!inside || !existsSync(absPath)) {
     throw new Error(`File not found inside workspace: ${filePath}`);
   }
+  assertValidFileTarget(filePath, relPath, absPath);
   const text = readFileSync(absPath, 'utf8');
   const totalLines = text.split(/\r?\n/).length;
   const range = indexer.findSymbolBodyRange(index, relPath, symbolName);
@@ -344,6 +364,7 @@ export function runReadRange(
   if (!inside || !existsSync(absPath)) {
     throw new Error(`File not found inside workspace: ${filePath}`);
   }
+  assertValidFileTarget(filePath, relPath, absPath);
   const text = readFileSync(absPath, 'utf8');
   const lines = text.split(/\r?\n/);
   const totalLines = lines.length;
@@ -493,6 +514,7 @@ export async function runPatchFile(params: {
   if (!inside && !params.allowOutsideRoot) {
     throw new Error(`Refusing patch outside active workspace: ${params.filePath}`);
   }
+  assertValidFileTarget(params.filePath, relPath, absPath);
   const displayPath = inside ? relPath : absPath;
   if (!existsSync(absPath)) {
     throw new Error(`Cannot patch missing file: ${relPath}. Use create_file instead.`);
@@ -595,6 +617,7 @@ export async function runReplaceLineRange(params: {
   if (!inside && !params.allowOutsideRoot) {
     throw new Error(`Refusing edit outside active workspace: ${params.filePath}`);
   }
+  assertValidFileTarget(params.filePath, relPath, absPath);
   const displayPath = inside ? relPath : absPath;
   if (!existsSync(absPath)) {
     throw new Error(`Cannot replace range in missing file: ${displayPath}. Use <file_write> instead.`);
@@ -682,6 +705,7 @@ export async function runWriteFilePaste(params: {
   if (!inside && !params.allowOutsideRoot) {
     throw new Error(`Refusing file_write outside active workspace: ${params.filePath}`);
   }
+  assertValidFileTarget(params.filePath, relPath, absPath);
   const displayPath = inside ? relPath : absPath;
   const existed = existsSync(absPath);
   let origLineCount = 0;
@@ -762,6 +786,7 @@ export async function runReplaceSymbolPaste(params: {
   if (!inside && !params.allowOutsideRoot) {
     throw new Error(`Refusing symbol replace outside active workspace: ${params.filePath}`);
   }
+  assertValidFileTarget(params.filePath, relPath, absPath);
   const displayPath = inside ? relPath : absPath;
   if (!existsSync(absPath)) {
     throw new Error(`Cannot replace symbol in missing file: ${displayPath}.`);
@@ -810,6 +835,7 @@ export async function runCreateFile(params: {
   if (!inside && !params.allowOutsideRoot) {
     throw new Error(`Refusing create_file outside active workspace: ${params.filePath}`);
   }
+  assertValidFileTarget(params.filePath, relPath, absPath);
   const displayPath = inside ? relPath : absPath;
   const syntax = await verifySyntaxGate(params.treeSitter, displayPath, params.content);
   if (!syntax.ok) {
@@ -925,5 +951,70 @@ export function runMoveFile(params: {
     fromInside: src.inside,
     toInside: dst.inside,
     output: `Moved ${fromDisplay} -> ${toDisplay}.`,
+  };
+}
+
+export function runCopyFile(params: {
+  workdir: string;
+  fromPath: string;
+  toPath: string;
+  readOnly: boolean;
+  overwrite?: boolean;
+  allowOutsideRoot?: boolean;
+}): {
+  fromRel: string;
+  toRel: string;
+  fromAbs: string;
+  toAbs: string;
+  fromInside: boolean;
+  toInside: boolean;
+  isDirectory: boolean;
+  output: string;
+} {
+  if (params.readOnly) {
+    throw new Error('Blocked: thread approval policy is set to read-only.');
+  }
+  const src = resolveInsideWorkdir(params.workdir, params.fromPath);
+  const dst = resolveInsideWorkdir(params.workdir, params.toPath);
+  if ((!src.inside && !params.allowOutsideRoot) || !src.relPath || src.relPath === '.') {
+    throw new Error(`Refusing copy_file source outside workspace: ${params.fromPath}`);
+  }
+  if ((!dst.inside && !params.allowOutsideRoot) || !dst.relPath || dst.relPath === '.') {
+    throw new Error(`Refusing copy_file destination outside workspace: ${params.toPath}`);
+  }
+  if (src.absPath === dst.absPath) {
+    throw new Error('Source and destination paths are identical.');
+  }
+  const fromDisplay = src.inside ? src.relPath : src.absPath;
+  const toDisplay = dst.inside ? dst.relPath : dst.absPath;
+  if (!existsSync(src.absPath)) {
+    throw new Error(`Source path not found: ${fromDisplay}`);
+  }
+  const isDirectory = statSync(src.absPath).isDirectory();
+  if (isDirectory && dst.absPath.startsWith(`${src.absPath}${sep}`)) {
+    throw new Error(`Cannot copy directory "${fromDisplay}" into itself ("${toDisplay}").`);
+  }
+  if (existsSync(dst.absPath) && !params.overwrite) {
+    throw new Error(`Destination already exists: ${toDisplay}`);
+  }
+  mkdirSync(dirname(dst.absPath), { recursive: true });
+  if (isDirectory) {
+    cpSync(src.absPath, dst.absPath, {
+      recursive: true,
+      force: Boolean(params.overwrite),
+      errorOnExist: !params.overwrite,
+    });
+  } else {
+    copyFileSync(src.absPath, dst.absPath);
+  }
+  return {
+    fromRel: fromDisplay,
+    toRel: toDisplay,
+    fromAbs: src.absPath,
+    toAbs: dst.absPath,
+    fromInside: src.inside,
+    toInside: dst.inside,
+    isDirectory,
+    output: `Copied ${fromDisplay} -> ${toDisplay}.`,
   };
 }
