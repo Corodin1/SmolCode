@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { THEME_PRESETS } from '../shared/theme-presets';
 import type {
   AppSettings,
@@ -403,10 +403,19 @@ export function useWorkspaceStore() {
     [],
   );
 
+  const threadUpdateSeqRef = useRef<Map<string, number>>(new Map());
+
   const updateThread = useCallback(
     async (threadId: string, patch: Partial<ThreadRecord>) => {
+      const nextSeq = (threadUpdateSeqRef.current.get(threadId) ?? 0) + 1;
+      threadUpdateSeqRef.current.set(threadId, nextSeq);
+      setThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, ...patch } : t)),
+      );
       const updated = await window.smolcode.updateThread(threadId, patch);
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      if (threadUpdateSeqRef.current.get(threadId) === nextSeq) {
+        setThreads((prev) => prev.map((t) => (t.id === threadId ? updated : t)));
+      }
       return updated;
     },
     [],

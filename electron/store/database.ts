@@ -9,6 +9,7 @@ import type {
   CloudProvider,
   ComposerChip,
   GeneratedImageRecord,
+  McpServerCategory,
   McpServerConfig,
   McpToolSummary,
   ProjectEnvironment,
@@ -21,6 +22,7 @@ import type {
   TurnRecord,
   UserQuestionPrompt,
 } from '../../src/shared/types';
+import { DEFAULT_MCP_SERVERS, toDefaultServerConfig } from '../mcp/default-mcps';
 import { runMigrations } from './migrations';
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -149,7 +151,7 @@ export class SmolCodeStore {
   readonly db: DatabaseSync;
   readonly baseDir: string;
 
-  constructor(dbPath?: string) {
+  constructor(dbPath?: string, options?: { seedDefaults?: boolean }) {
     const resolvedPath =
       dbPath ?? join(homedir(), '.smolcode', 'smolcode.db');
     this.baseDir =
@@ -164,6 +166,10 @@ export class SmolCodeStore {
       this.db.exec('PRAGMA journal_mode = WAL;');
     }
     runMigrations(this.db);
+    const shouldSeedDefaults = options?.seedDefaults ?? resolvedPath !== ':memory:';
+    if (shouldSeedDefaults) {
+      this.seedDefaultMcpServersIfNeeded();
+    }
   }
 
   close(): void {
@@ -740,7 +746,7 @@ export class SmolCodeStore {
 
   listMcpServers(): McpServerConfig[] {
     const rows = this.db
-      .prepare('SELECT * FROM mcp_servers ORDER BY name ASC')
+      .prepare('SELECT * FROM mcp_servers ORDER BY is_default DESC, name ASC')
       .all() as Array<Record<string, unknown>>;
     return rows.map((row) => ({
       id: String(row.id),
@@ -754,31 +760,44 @@ export class SmolCodeStore {
       lastStatus: (row.last_status as McpServerConfig['lastStatus']) || 'idle',
       lastError: (row.last_error as string | null) ?? undefined,
       tools: safeJsonParse<McpToolSummary[]>(row.tools_json as string | undefined, []),
+      description: (row.description as string | null) ?? undefined,
+      setupHint: (row.setup_hint as string | null) ?? undefined,
+      category: (row.category as McpServerCategory | null) ?? undefined,
+      isDefault: Boolean(row.is_default),
+      sourcePath: (row.source_path as string | null) ?? undefined,
     }));
   }
 
   saveMcpServer(server: Partial<McpServerConfig> & { name: string }): McpServerConfig {
+    const all = this.listMcpServers();
     const existing = server.id
-      ? this.listMcpServers().find((s) => s.id === server.id)
-      : this.listMcpServers().find((s) => s.name === server.name);
+      ? all.find((s) => s.id === server.id)
+      : all.find((s) => s.name === server.name);
     const next: McpServerConfig = {
       id: existing?.id ?? server.id ?? randomUUID(),
       name: server.name.trim(),
       transport: server.transport ?? existing?.transport ?? 'stdio',
-      command: server.command ?? existing?.command,
-      args: server.args ?? existing?.args ?? [],
-      url: server.url ?? existing?.url,
-      env: server.env ?? existing?.env ?? {},
+      command: server.command !== undefined ? server.command : existing?.command,
+      args: server.args !== undefined ? server.args : existing?.args ?? [],
+      url: server.url !== undefined ? server.url : existing?.url,
+      env: server.env !== undefined ? server.env : existing?.env ?? {},
       enabled: server.enabled ?? existing?.enabled ?? true,
       lastStatus: server.lastStatus ?? existing?.lastStatus ?? 'idle',
-      lastError: server.lastError,
-      tools: server.tools ?? existing?.tools ?? [],
+      lastError: 'lastError' in server ? server.lastError : existing?.lastError,
+      tools: server.tools !== undefined ? server.tools : existing?.tools ?? [],
+      description:
+        server.description !== undefined ? server.description : existing?.description,
+      setupHint: server.setupHint !== undefined ? server.setupHint : existing?.setupHint,
+      category: server.category !== undefined ? server.category : existing?.category,
+      isDefault: server.isDefault !== undefined ? server.isDefault : existing?.isDefault,
+      sourcePath: server.sourcePath !== undefined ? server.sourcePath : existing?.sourcePath,
     };
     this.db
       .prepare(
         `INSERT INTO mcp_servers (
-          id, name, transport, command, args_json, url, env_json, enabled, last_status, last_error, tools_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          id, name, transport, command, args_json, url, env_json, enabled, last_status, last_error, tools_json,
+          description, setup_hint, category, is_default, source_path, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           transport = excluded.transport,
@@ -789,7 +808,12 @@ export class SmolCodeStore {
           enabled = excluded.enabled,
           last_status = excluded.last_status,
           last_error = excluded.last_error,
-          tools_json = excluded.tools_json`,
+          tools_json = excluded.tools_json,
+          description = excluded.description,
+          setup_hint = excluded.setup_hint,
+          category = excluded.category,
+          is_default = excluded.is_default,
+          source_path = excluded.source_path`,
       )
       .run(
         next.id,
@@ -803,6 +827,11 @@ export class SmolCodeStore {
         next.lastStatus ?? 'idle',
         next.lastError ?? null,
         JSON.stringify(next.tools ?? []),
+        next.description ?? null,
+        next.setupHint ?? null,
+        next.category ?? null,
+        next.isDefault ? 1 : 0,
+        next.sourcePath ?? null,
         Date.now(),
       );
     return next;
@@ -810,6 +839,40 @@ export class SmolCodeStore {
 
   deleteMcpServer(id: string): void {
     this.db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id);
+  }
+
+  seedDefaultMcpServersIfNeeded(): void {
+    const seeded = this.db
+      .prepare('SELECT value_json FROM settings WHERE key = ?')
+      .get('mcp_defaults_seeded_v1') as { value_json: string } | undefined;
+    if (seeded) return;
+
+    const existingNames = new Set(
+      this.listMcpServers().map((s) => s.name.toLowerCase()),
+    );
+    for (const tpl of DEFAULT_MCP_SERVERS) {
+      if (existingNames.has(tpl.name.toLowerCase())) continue;
+      this.saveMcpServer(toDefaultServerConfig(tpl));
+    }
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value_json) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json`,
+      )
+      .run('mcp_defaults_seeded_v1', JSON.stringify(true));
+  }
+
+  restoreDefaultMcpServers(): McpServerConfig[] {
+    const existing = this.listMcpServers();
+    const existingByName = new Set(existing.map((s) => s.name.toLowerCase()));
+    const existingById = new Set(existing.map((s) => s.id));
+    for (const tpl of DEFAULT_MCP_SERVERS) {
+      if (existingById.has(tpl.id) || existingByName.has(tpl.name.toLowerCase())) {
+        continue;
+      }
+      this.saveMcpServer(toDefaultServerConfig(tpl));
+    }
+    return this.listMcpServers();
   }
 
   getProviderSecret(

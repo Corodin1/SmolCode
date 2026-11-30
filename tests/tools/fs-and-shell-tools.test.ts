@@ -417,4 +417,21 @@ describe('Workspace FS tools, hashline anchors, and streaming shell', () => {
     ).rejects.toThrow(/directory, expected a file/i);
     expect(() => runReadRange(dir, 'subdir', 1, 10)).toThrow(/directory, expected a file/i);
   });
+
+  it('skips standalone stateless cd/pwd commands while allowing chained cd commands', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-nav-'));
+    cleanDirs.push(dir);
+    mkdirSync(join(dir, 'sub'), { recursive: true });
+
+    const bareCd = await executeSandboxedCommand({ command: 'cd sub', cwd: dir });
+    expect(bareCd.exitCode).toBe(1);
+    expect(bareCd.output).toContain('fresh shell');
+
+    const barePwd = await executeSandboxedCommand({ command: 'pwd', cwd: dir });
+    expect(barePwd.exitCode).toBe(1);
+
+    const chained = await executeSandboxedCommand({ command: 'cd sub && echo ok', cwd: dir });
+    expect(chained.exitCode).toBe(0);
+    expect(chained.output).toContain('ok');
+  });
 });

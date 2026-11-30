@@ -123,9 +123,15 @@ export class SubagentManager {
     const startedAt = Date.now();
     const runId = randomUUID();
     const settings = this.store.getSettings();
-    const routeRole = req.role === 'verifier' ? 'verify' : req.role === 'scout' ? 'scout' : 'main';
-    const route = this.router.resolveRouteForRole(routeRole, req.parentThread);
-    const modelName = route.model || req.parentThread.fastModel || req.parentThread.mainModel;
+    const policy = settings.hybridRouting;
+    const desiredSlot = req.role === 'verifier' ? 'verify' : req.role === 'scout' ? 'scout' : 'main';
+    const useHybridSlot = Boolean(policy?.enabled && policy[desiredSlot]?.model);
+    const route = this.router.resolveRouteForRole(
+      useHybridSlot ? desiredSlot : 'main',
+      req.parentThread,
+    );
+    const modelName = route.model || req.parentThread.mainModel || req.parentThread.fastModel;
+    const sharesMainModel = modelName === req.parentThread.mainModel;
 
     const worktreeHandle =
       req.role === 'worker' && (req.useWorktree ?? settings.useWorktreeIsolation)
@@ -179,13 +185,13 @@ export class SubagentManager {
             ? await req.inspectModel(modelName, route.provider)
             : undefined;
           const opts = this.scheduler.resolveRoleOptions({
-            role: req.role === 'worker' ? 'main' : 'fast',
+            role: sharesMainModel || req.role === 'worker' ? 'main' : 'fast',
             fastModel: modelName,
             mainModel: modelName,
-            effort: 'low',
+            effort: sharesMainModel ? req.parentThread.effort : 'low',
             settings,
             modelInfo,
-            requiredTokens: 2048,
+            requiredTokens: 4096,
           });
 
           const messages: OllamaChatMessage[] = [

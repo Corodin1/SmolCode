@@ -6,9 +6,7 @@ import {
   FolderCog,
   Keyboard,
   Palette,
-  Plug,
   Sliders,
-  Trash2,
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
@@ -24,7 +22,6 @@ import type {
   ImageModelDownloadProgress,
   ImageModelPresetId,
   LocalImageBackendStatus,
-  McpServerConfig,
   MessageStyle,
   OllamaModelInfo,
   PreferredEditor,
@@ -54,7 +51,6 @@ interface SettingsViewProps {
   vram: VramStatus;
   projects: ProjectRecord[];
   activeProject: ProjectRecord | null;
-  mcpServers: McpServerConfig[];
   onBack: () => void;
   onSaveSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onRefreshModels: () => Promise<void>;
@@ -65,9 +61,6 @@ interface SettingsViewProps {
   onClearProviderApiKey?: (
     provider: CloudProvider,
   ) => Promise<ProviderKeyStatus | void>;
-  onSaveMcpServer: (server: Partial<McpServerConfig> & { name: string }) => Promise<void>;
-  onDeleteMcpServer: (id: string) => Promise<void>;
-  onTestMcpServer: (id: string) => Promise<void>;
 }
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
@@ -75,7 +68,6 @@ const TABS: Array<{ id: SettingsTab; label: string; icon: typeof Sliders }> = [
   { id: 'appearance', label: 'Appearance', icon: Palette },
   { id: 'models', label: 'Models & Inference', icon: Cpu },
   { id: 'environments', label: 'Environments', icon: FolderCog },
-  { id: 'mcp', label: 'MCP Servers', icon: Plug },
   { id: 'voice', label: 'Voice & Notifications', icon: Bell },
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard },
 ];
@@ -91,15 +83,11 @@ export function SettingsView({
   vram,
   projects,
   activeProject,
-  mcpServers,
   onBack,
   onSaveSettings,
   onRefreshModels,
   onSetProviderApiKey,
   onClearProviderApiKey,
-  onSaveMcpServer,
-  onDeleteMcpServer,
-  onTestMcpServer,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -111,11 +99,6 @@ export function SettingsView({
     envVarsJson: '{}',
   });
 
-  const [mcpName, setMcpName] = useState('');
-  const [mcpTransport, setMcpTransport] = useState<'stdio' | 'http'>('stdio');
-  const [mcpCommand, setMcpCommand] = useState('');
-  const [mcpArgs, setMcpArgs] = useState('');
-  const [mcpUrl, setMcpUrl] = useState('');
   const [imageBackends, setImageBackends] = useState<LocalImageBackendStatus | null>(null);
   const [probingImageBackends, setProbingImageBackends] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<ImageModelDownloadProgress | null>(null);
@@ -193,23 +176,6 @@ export function SettingsView({
     await onSaveSettings(patch);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1800);
-  };
-
-  const handleAddMcp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mcpName.trim()) return;
-    await onSaveMcpServer({
-      name: mcpName.trim(),
-      transport: mcpTransport,
-      command: mcpTransport === 'stdio' ? mcpCommand.trim() : undefined,
-      args: mcpTransport === 'stdio' ? mcpArgs.split(/\s+/).filter(Boolean) : [],
-      url: mcpTransport === 'http' ? mcpUrl.trim() : undefined,
-      enabled: true,
-    });
-    setMcpName('');
-    setMcpCommand('');
-    setMcpArgs('');
-    setMcpUrl('');
   };
 
   return (
@@ -1024,214 +990,6 @@ export function SettingsView({
                     </button>
                   </div>
                 )}
-              </>
-            )}
-
-            {tab === 'mcp' && (
-              <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>MCP Servers</h2>
-                <form
-                  onSubmit={(e) => void handleAddMcp(e)}
-                  style={{
-                    padding: 14,
-                    borderRadius: 10,
-                    border: '1px solid var(--border-default)',
-                    background: 'var(--bg-elevated)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: 8 }}>
-                    <input
-                      type="text"
-                      value={mcpName}
-                      onChange={(e) => setMcpName(e.target.value)}
-                      placeholder="Server name (e.g. filesystem)"
-                      required
-                      style={{
-                        height: 32,
-                        padding: '0 10px',
-                        borderRadius: 8,
-                        border: '1px solid var(--border-default)',
-                        background: 'var(--bg-canvas)',
-                        fontSize: 12.5,
-                      }}
-                    />
-                    <select
-                      value={mcpTransport}
-                      onChange={(e) => setMcpTransport(e.target.value as 'stdio' | 'http')}
-                      style={{
-                        height: 32,
-                        padding: '0 8px',
-                        borderRadius: 8,
-                        border: '1px solid var(--border-default)',
-                        background: 'var(--bg-canvas)',
-                        fontSize: 12.5,
-                      }}
-                    >
-                      <option value="stdio">stdio</option>
-                      <option value="http">http</option>
-                    </select>
-                  </div>
-
-                  {mcpTransport === 'stdio' ? (
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                      <input
-                        type="text"
-                        value={mcpCommand}
-                        onChange={(e) => setMcpCommand(e.target.value)}
-                        placeholder="Command (e.g. npx)"
-                        className="mono"
-                        style={{
-                          height: 32,
-                          padding: '0 10px',
-                          borderRadius: 8,
-                          border: '1px solid var(--border-default)',
-                          background: 'var(--bg-canvas)',
-                          fontSize: 12,
-                        }}
-                      />
-                      <input
-                        type="text"
-                        value={mcpArgs}
-                        onChange={(e) => setMcpArgs(e.target.value)}
-                        placeholder="Args (space separated)"
-                        className="mono"
-                        style={{
-                          height: 32,
-                          padding: '0 10px',
-                          borderRadius: 8,
-                          border: '1px solid var(--border-default)',
-                          background: 'var(--bg-canvas)',
-                          fontSize: 12,
-                        }}
-                      />
-                    </div>
-                  ) : (
-                    <input
-                      type="url"
-                      value={mcpUrl}
-                      onChange={(e) => setMcpUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:8080/mcp"
-                      className="mono"
-                      style={{
-                        height: 32,
-                        padding: '0 10px',
-                        borderRadius: 8,
-                        border: '1px solid var(--border-default)',
-                        background: 'var(--bg-canvas)',
-                        fontSize: 12,
-                      }}
-                    />
-                  )}
-
-                  <button
-                    type="submit"
-                    className="pressable codex-primary-btn"
-                    style={{
-                      alignSelf: 'flex-end',
-                      height: 30,
-                      padding: '0 14px',
-                      borderRadius: 8,
-                      border: 'none',
-                      background: 'var(--accent-primary)',
-                      color: 'var(--accent-primary-fg)',
-                      fontSize: 12.5,
-                      fontWeight: 500,
-                    }}
-                  >
-                    Add MCP server
-                  </button>
-                </form>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {mcpServers.map((srv) => (
-                    <div
-                      key={srv.id}
-                      style={{
-                        padding: 12,
-                        borderRadius: 10,
-                        border: '1px solid var(--border-subtle)',
-                        background: 'var(--bg-elevated)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <input
-                          type="checkbox"
-                          checked={srv.enabled}
-                          onChange={(e) =>
-                            void onSaveMcpServer({ ...srv, enabled: e.target.checked })
-                          }
-                          aria-label={`Enable MCP server ${srv.name}`}
-                        />
-                        <span style={{ fontWeight: 600, fontSize: 13 }}>{srv.name}</span>
-                        <span className="codex-pill mono" style={{ height: 20, fontSize: 10.5 }}>
-                          {srv.transport}
-                        </span>
-                        <span
-                          className="mono"
-                          style={{
-                            marginLeft: 'auto',
-                            fontSize: 11,
-                            color:
-                              srv.lastStatus === 'ok'
-                                ? 'var(--accent-green)'
-                                : srv.lastStatus === 'error'
-                                  ? 'var(--accent-red)'
-                                  : 'var(--text-muted)',
-                          }}
-                        >
-                          {srv.lastStatus === 'ok'
-                            ? `${srv.tools?.length ?? 0} tools`
-                            : srv.lastStatus ?? 'idle'}
-                        </span>
-                        <button
-                          type="button"
-                          className="pressable hover-surface"
-                          onClick={() => void onTestMcpServer(srv.id)}
-                          style={{
-                            height: 26,
-                            padding: '0 9px',
-                            borderRadius: 6,
-                            border: '1px solid var(--border-default)',
-                            background: 'var(--bg-surface)',
-                            fontSize: 11.5,
-                          }}
-                        >
-                          Test
-                        </button>
-                        <button
-                          type="button"
-                          className="pressable hover-surface"
-                          onClick={() => void onDeleteMcpServer(srv.id)}
-                          aria-label={`Delete MCP server ${srv.name}`}
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: 6,
-                            border: 'none',
-                            background: 'transparent',
-                            color: 'var(--accent-red)',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Trash2 size={12} aria-hidden="true" />
-                        </button>
-                      </div>
-                      {srv.lastError && (
-                        <div className="mono" style={{ fontSize: 11, color: 'var(--accent-red)' }}>
-                          {srv.lastError}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
               </>
             )}
 

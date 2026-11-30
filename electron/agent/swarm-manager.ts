@@ -16,12 +16,20 @@ import type {
   ToolCallLog,
 } from '../../src/shared/types';
 import type { InferenceRouter } from '../inference/router';
-import { estimateTokens } from '../intel/context-packer';
+import { isLocalProvider } from '../inference/pricing';
+import { buildAstRepoSkeleton } from '../intel/ast-repo-map';
+import {
+  buildNonToolFallbackGuide,
+  estimateMessageTokens,
+  estimateTokens,
+} from '../intel/context-packer';
 import type { RepoIndex, RepoIndexer } from '../intel/repo-indexer';
 import type { TreeSitterService } from '../intel/tree-sitter-service';
-import type { OllamaChatMessage, OllamaToolDef } from '../ollama/client';
+import type { OllamaChatMessage, OllamaToolDef, ParsedToolCall } from '../ollama/client';
 import type { VramScheduler } from '../ollama/vram-scheduler';
 import type { SmolCodeStore } from '../store/database';
+import { isCompactModelTier } from '../tools/adaptive-tool-policy';
+import { extractCodePasteBlocks } from '../tools/code-paste';
 import {
   runCreateFile,
   runDeleteFile,
@@ -31,6 +39,9 @@ import {
   runReadRange,
   runReadSymbol,
   runRepoSearch,
+  runReplaceLineRange,
+  runReplaceSymbolPaste,
+  runWriteFilePaste,
   normalizeHashlineEdits,
 } from '../tools/fs-tools';
 import { executeSandboxedCommand } from '../tools/shell-tools';
@@ -43,6 +54,7 @@ import {
 } from '../tools/worktree-manager';
 import { extractFallbackToolCalls, normalizeToolArguments, summarizeToolArgs } from './fallback-parsers';
 import { LoopGuard } from './loop-guard';
+import { TurnReadCache } from './read-cache';
 
 interface SwarmRuntime {
   session: SwarmSession;
@@ -425,18 +437,23 @@ export class SwarmManager {
         suffix += 1;
       }
 
-      const routeRole =
+      // Default all tool-using swarm workers to the main tool-calling model so local
+      // LLMs avoid weak 1.5B scout loops and keep VRAM weights hot without reloads.
+      const settings = this.store.getSettings();
+      const policy = settings.hybridRouting;
+      const desiredSlot =
         params.role === 'verifier'
           ? 'verify'
           : params.role === 'scout' || params.role === 'researcher'
             ? 'scout'
             : 'main';
-      const route = this.router.resolveRouteForRole(routeRole, params.parentThread);
+      const useHybridSlot = Boolean(policy?.enabled && policy[desiredSlot]?.model);
+      const route = this.router.resolveRouteForRole(
+        useHybridSlot ? desiredSlot : 'main',
+        params.parentThread,
+      );
       const modelName =
-        route.model ||
-        (routeRole === 'main'
-          ? params.parentThread.mainModel
-          : params.parentThread.fastModel || params.parentThread.mainModel);
+        route.model || params.parentThread.mainModel || params.parentThread.fastModel;
 
       const workerId = randomUUID();
       const useWorktree = params.workspaceMode === 'worktree';
@@ -564,12 +581,14 @@ export class SwarmManager {
 
     const effectiveWorkdir = wtHandle?.worktreePath ?? rt.workdir;
     const canWrite =
-      worker.role === 'coder' || Boolean(wtHandle?.isGitWorktree);
+      worker.role === 'coder' ||
+      (worker.workspaceMode === 'worktree' && Boolean(wtHandle?.isGitWorktree));
+    const canRunShell = canWrite || worker.role === 'verifier';
 
     const tools: OllamaToolDef[] = [
       ...READ_TOOLS,
       ...(canWrite ? WRITE_AND_SHELL_TOOLS : []),
-      ...(worker.role === 'verifier' && !canWrite
+      ...(!canWrite && canRunShell
         ? [WRITE_AND_SHELL_TOOLS.find((t) => t.function.name === 'run_command')!]
         : []),
       ...SWARM_WORKER_COMM_TOOLS,
@@ -604,32 +623,120 @@ export class SwarmManager {
             ? await rt.inspectModel(worker.model, provider)
             : undefined;
           const settings = this.store.getSettings();
+          const sharesMainModel = worker.model === rt.parentThread.mainModel;
+          const isLocal = isLocalProvider(provider);
+          const compactTier = isCompactModelTier(worker.model, provider, modelInfo);
+          const toolsCapable = modelInfo?.capabilities.tools !== false;
+          const repoSkeleton = buildAstRepoSkeleton(
+            rt.index,
+            [],
+            compactTier ? 1600 : 2800,
+          ).skeleton;
+          const osShellRule =
+            process.platform === 'win32'
+              ? `Host OS: Windows (run_command uses cmd.exe, NOT bash; never run ls/cat/grep/head/tail/sleep/rm or standalone cd/pwd — working dir is already "${effectiveWorkdir}").`
+              : `Host OS: ${process.platform} (working dir is already "${effectiveWorkdir}"; never run standalone cd/pwd).`;
+
+          const systemLines = [
+            `You are Swarm Worker "@${worker.name}" (role: ${worker.role}) inside "${effectiveWorkdir}".`,
+            osShellRule,
+            `Workspace mode: ${wtHandle?.isGitWorktree ? `Isolated git worktree (${wtHandle.branchName}). Edit files and run checks freely.` : canWrite ? `Shared workspace (${effectiveWorkdir}). Edit carefully only within your brief.` : `Read-only inspection. Use repo_search, read_symbol, read_range, list_dir, find_files.`}`,
+            canWrite
+              ? `Prefer patch_hashline (line:hash anchors) or <file_write>/<replace_symbol>/<replace_range> with complete code.`
+              : '',
+            `Use swarm_post_message(to="@coordinator", kind="update"|"blocker"|"result", content=...) for key updates, then call finish_worker({ summary }) with exact file paths and line numbers when done.`,
+            repoSkeleton ? `\n## Repo Skeleton\n${repoSkeleton}` : '',
+            !toolsCapable ? `\n${buildNonToolFallbackGuide(tools)}` : '',
+          ].filter(Boolean);
+          const systemPrompt = systemLines.join('\n');
+          const systemTokens = estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(tools));
+
           const opts = this.scheduler.resolveRoleOptions({
-            role: worker.role === 'coder' ? 'main' : 'fast',
+            role: sharesMainModel || worker.role === 'coder' ? 'main' : 'fast',
             fastModel: worker.model,
             mainModel: worker.model,
-            effort: worker.role === 'coder' ? 'high' : 'medium',
+            effort: sharesMainModel ? rt.parentThread.effort : worker.role === 'coder' ? 'high' : 'medium',
             settings,
             modelInfo,
-            requiredTokens: 4096,
+            requiredTokens: systemTokens + estimateTokens(worker.brief) + 2048,
+            zoneATokens: systemTokens,
           });
 
-          const systemPrompt = [
-            `You are Swarm Worker "@${worker.name}" (role: ${worker.role}) inside "${effectiveWorkdir}".`,
-            `Workspace mode: ${wtHandle?.isGitWorktree ? `Isolated git worktree (${wtHandle.branchName}). You may freely edit files and run checks.` : canWrite ? `Shared workspace (${effectiveWorkdir}). Edit carefully only within your brief.` : `Shared workspace (read-only inspection).`}`,
-            `Use swarm_post_message(to="@coordinator", kind="update"|"blocker"|"result", content=...) to report progress or blockers on the Shared Board.`,
-            `When finished, call finish_worker({ summary }) with concrete file paths, line numbers, and verified outcomes.`,
-            `Do not stop on transient tool errors; try alternative tools or approaches until complete.`,
-          ].join('\n');
-
           const messages: OllamaChatMessage[] = [
-            { role: 'system', content: systemPrompt },
+            { role: 'system', content: systemPrompt, cacheControl: 'ephemeral' },
             { role: 'user', content: worker.brief },
           ];
 
           const guard = new LoopGuard();
+          const readCache = new TurnReadCache();
+          const toolSchemaTokens = estimateTokens(JSON.stringify(tools));
           let step = 0;
           let finalSummary = '';
+          let emptyResponseNudges = 0;
+          let consecutiveThinkExhaustions = 0;
+          let workerThinkOverride: boolean | undefined;
+
+          const isContextOverflowError = (err: unknown): boolean => {
+            const msg = err instanceof Error ? err.message : String(err);
+            return /context.*(length|window|limit|exceed|full)|too many tokens|prompt is too long|exceeds.*n_ctx|n_ctx|kv.?cache|max_tokens.*exceed/i.test(
+              msg,
+            );
+          };
+
+          const compactMessagesToFit = (budgetTokens: number) => {
+            const reserveOut = Math.min(opts.options.num_predict ?? 1536, Math.floor(budgetTokens * 0.35));
+            const hardPromptBudget = Math.max(1024, budgetTokens - reserveOut - toolSchemaTokens);
+            const countTokens = () =>
+              messages.reduce((acc, m) => acc + estimateMessageTokens(m), 0);
+            let est = countTokens();
+            // 1. Trim older tool outputs
+            for (let mi = 2; mi < messages.length - 3 && est > hardPromptBudget; mi++) {
+              if (messages[mi].role === 'tool' && messages[mi].content.length > 260) {
+                const prev = estimateMessageTokens(messages[mi]);
+                messages[mi] = {
+                  ...messages[mi],
+                  content: `${messages[mi].content.slice(0, 180)}\n...[trimmed for worker context]`,
+                };
+                est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
+              }
+            }
+            // 2. Compact bulky assistant tool_call payloads in older steps
+            for (let mi = 2; mi < messages.length - 2 && est > hardPromptBudget; mi++) {
+              const m = messages[mi];
+              if (m.role !== 'assistant' || !m.tool_calls?.length) continue;
+              const prev = estimateMessageTokens(m);
+              messages[mi] = {
+                ...m,
+                content: m.content.slice(0, 240),
+                tool_calls: m.tool_calls.map((tc) => ({
+                  ...tc,
+                  function: {
+                    ...tc.function,
+                    arguments:
+                      typeof tc.function.arguments === 'string' && tc.function.arguments.length > 400
+                        ? '{"_compacted":true}'
+                        : tc.function.arguments,
+                  },
+                })),
+              };
+              est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
+            }
+            // 3. Last resort: trim even latest tool output if needed
+            for (let mi = 2; mi < messages.length && est > hardPromptBudget; mi++) {
+              if (messages[mi].role === 'tool' && messages[mi].content.length > 400) {
+                const excess = Math.max(200, (est - hardPromptBudget) * 3 + 150);
+                const keep = Math.max(240, messages[mi].content.length - excess);
+                if (keep < messages[mi].content.length) {
+                  const prev = estimateMessageTokens(messages[mi]);
+                  messages[mi] = {
+                    ...messages[mi],
+                    content: `${messages[mi].content.slice(0, keep)}\n...[truncated to fit local num_ctx]`,
+                  };
+                  est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
+                }
+              }
+            }
+          };
 
           while (!workerAc.signal.aborted) {
             step += 1;
@@ -644,83 +751,218 @@ export class SwarmManager {
               });
             }
 
-            // Trim oldest tool messages if approaching local num_ctx
-            const maxPromptTokens = Math.floor((opts.options.num_ctx || 16384) * 0.78);
-            let est = messages.reduce((acc, m) => acc + estimateTokens(m.content) + 16, 0);
-            for (let mi = 2; mi < messages.length - 4 && est > maxPromptTokens; mi++) {
-              if (messages[mi].role === 'tool' && messages[mi].content.length > 300) {
-                const prev = estimateTokens(messages[mi].content);
-                messages[mi] = {
-                  ...messages[mi],
-                  content: `${messages[mi].content.slice(0, 220)}\n...[trimmed for worker context]`,
-                };
-                est -= Math.max(0, prev - estimateTokens(messages[mi].content));
-              }
-            }
+            compactMessagesToFit(opts.options.num_ctx || (isLocal ? 12288 : 32768));
 
             worker.currentAction = `Step ${step}: reasoning...`;
             emitWorker();
 
-            const resp = await this.router.chatStream(
-              provider,
-              {
-                model: opts.model || worker.model,
-                think: opts.think,
-                keep_alive: opts.keepAlive,
-                options: { ...opts.options, num_predict: Math.max(1536, opts.options.num_predict ?? 2048) },
-                tools,
-                messages,
-                signal: workerAc.signal,
-                onContentDelta: (delta) => {
-                  worker.liveContent = `${worker.liveContent ?? ''}${delta}`.slice(-4000);
+            const effectiveThink = workerThinkOverride ?? opts.think;
+            const callWorkerLlm = (thinkOverride?: boolean, numPredictCap?: number) =>
+              this.router.chatStream(
+                provider,
+                {
+                  model: opts.model || worker.model,
+                  think: thinkOverride ?? effectiveThink,
+                  keep_alive: opts.keepAlive,
+                  ...(sharesMainModel ? { slotId: 0 } : {}),
+                  options: {
+                    ...opts.options,
+                    num_predict: numPredictCap ?? Math.max(1536, opts.options.num_predict ?? 2048),
+                  },
+                  ...(toolsCapable ? { tools } : {}),
+                  messages,
+                  signal: workerAc.signal,
+                  onContentDelta: (delta) => {
+                    worker.liveContent = `${worker.liveContent ?? ''}${delta}`.slice(-4000);
+                  },
                 },
-              },
-              worker.role === 'coder' ? 'high' : 'medium',
-            );
+                worker.role === 'coder' ? 'high' : 'medium',
+              );
+
+            let resp: Awaited<ReturnType<InferenceRouter['chatStream']>>;
+            try {
+              resp = await callWorkerLlm();
+            } catch (streamErr) {
+              if (workerAc.signal.aborted || !isContextOverflowError(streamErr)) {
+                throw streamErr;
+              }
+              compactMessagesToFit(Math.max(3072, Math.floor((opts.options.num_ctx || 8192) * 0.65)));
+              resp = await callWorkerLlm(false, 1024);
+            }
 
             worker.tokensUsed += resp.promptEvalCount + resp.evalCount;
             worker.stepsCompleted = step;
 
-            const calls =
+            let effectiveContent = resp.content;
+            let effectiveThinking = resp.thinking;
+            let effectiveReasoning =
+              resp.reasoningContent ??
+              (provider === 'deepseek' && resp.thinking ? resp.thinking : undefined);
+            let calls: ParsedToolCall[] =
               resp.toolCalls.length > 0
                 ? resp.toolCalls
                 : extractFallbackToolCalls(resp.content, resp.thinking);
 
-            if (calls.length === 0) {
-              finalSummary = resp.content.trim() || 'Completed assigned brief.';
+            // Recovery guard for local thinking models exhausting num_predict inside <think>
+            if (
+              calls.length === 0 &&
+              effectiveContent.trim().length === 0 &&
+              effectiveThinking.trim().length > 0
+            ) {
+              consecutiveThinkExhaustions += 1;
+              if (consecutiveThinkExhaustions >= 2 && effectiveThink) {
+                workerThinkOverride = false;
+              }
+              const nudgeResp = await this.router.chatStream(
+                provider,
+                {
+                  model: opts.model || worker.model,
+                  think: false,
+                  keep_alive: opts.keepAlive,
+                  options: { ...opts.options, num_predict: 1536 },
+                  ...(toolsCapable ? { tools } : {}),
+                  messages: [
+                    ...messages,
+                    {
+                      role: 'user',
+                      content: `Based on your reasoning (${effectiveThinking.slice(-500)}), emit the exact tool call or finish_worker({ summary }) now.`,
+                    },
+                  ],
+                  signal: workerAc.signal,
+                },
+                'medium',
+              );
+              worker.tokensUsed += nudgeResp.promptEvalCount + nudgeResp.evalCount;
+              effectiveContent = nudgeResp.content || effectiveContent;
+              effectiveThinking = nudgeResp.thinking || effectiveThinking;
+              effectiveReasoning =
+                nudgeResp.reasoningContent ??
+                effectiveReasoning ??
+                (provider === 'deepseek' ? effectiveThinking : undefined);
+              calls =
+                nudgeResp.toolCalls.length > 0
+                  ? nudgeResp.toolCalls
+                  : extractFallbackToolCalls(nudgeResp.content, nudgeResp.thinking);
+            } else {
+              consecutiveThinkExhaustions = 0;
+            }
+
+            const pasteExtraction = canWrite
+              ? extractCodePasteBlocks(effectiveContent, effectiveThinking)
+              : { blocks: [], cleanedContent: effectiveContent.trim() };
+            const pasteCalls: ParsedToolCall[] = pasteExtraction.blocks.map((block) => ({
+              name:
+                block.kind === 'file_write'
+                  ? '__code_paste_write'
+                  : block.kind === 'replace_symbol'
+                    ? '__code_paste_symbol'
+                    : '__code_paste_range',
+              arguments: {
+                filePath: block.filePath,
+                ...(block.symbolName ? { symbolName: block.symbolName } : {}),
+                ...(block.startLine !== undefined ? { startLine: block.startLine } : {}),
+                ...(block.endLine !== undefined ? { endLine: block.endLine } : {}),
+                content: block.content,
+              },
+              ...(block.truncationError ? { parseError: block.truncationError } : {}),
+            }));
+            const allCalls = [...pasteCalls, ...calls];
+
+            if (allCalls.length === 0) {
+              const prose = pasteExtraction.cleanedContent.trim();
+              if (step === 1 && emptyResponseNudges < 1) {
+                emptyResponseNudges += 1;
+                messages.push({
+                  role: 'assistant',
+                  content: prose,
+                  ...(effectiveReasoning !== undefined ? { reasoning_content: effectiveReasoning } : {}),
+                });
+                messages.push({
+                  role: 'user',
+                  content:
+                    'You have not called any tools yet. Inspect the files directly with repo_search/read_range/read_symbol, make required edits if you are a coder, or call finish_worker({ summary }) once verified.',
+                });
+                continue;
+              }
+              finalSummary = prose || 'Completed assigned brief.';
               break;
             }
 
-            const reasoningPayload =
-              resp.reasoningContent ??
-              (provider === 'deepseek' && resp.thinking ? resp.thinking : undefined);
             messages.push({
               role: 'assistant',
-              content: resp.content,
-              ...(reasoningPayload !== undefined ? { reasoning_content: reasoningPayload } : {}),
-              tool_calls: calls.map((c, idx) => ({
+              content: pasteExtraction.cleanedContent,
+              ...(effectiveReasoning !== undefined ? { reasoning_content: effectiveReasoning } : {}),
+              tool_calls: allCalls.map((c, idx) => ({
                 id: c.id || `sw_${worker.id.slice(0, 6)}_${step}_${idx}`,
                 function: { name: c.name, arguments: c.arguments },
               })),
             });
 
             let workerFinished = false;
-            for (let idx = 0; idx < calls.length; idx++) {
-              const tc = calls[idx];
+            for (let idx = 0; idx < allCalls.length; idx++) {
+              const tc = allCalls[idx];
               const args = normalizeToolArguments(tc.name, tc.arguments);
               const callId = tc.id || `sw_${worker.id.slice(0, 6)}_${step}_${idx}`;
               const t0 = Date.now();
               const logEntry: ToolCallLog = {
                 id: randomUUID(),
-                toolName: tc.name,
+                toolName: tc.name.startsWith('__code_paste_') ? 'patch_file' : tc.name,
                 summary: summarizeToolArgs(tc.name, args),
                 argsPreview: JSON.stringify(args).slice(0, 120),
                 status: 'running',
                 filePath: typeof args.filePath === 'string' ? args.filePath : undefined,
               };
               worker.toolCalls.push(logEntry);
-              worker.currentAction = `${tc.name}: ${logEntry.summary}`;
+              worker.currentAction = `${logEntry.toolName}: ${logEntry.summary}`;
               emitWorker();
+
+              if (tc.parseError) {
+                const outcome = guard.recordOutcome(`sw:json:${tc.name}`, true, tc.parseError);
+                const retryNote =
+                  outcome.action !== 'allow' && outcome.reason ? `\n\n[${outcome.reason}]` : '';
+                logEntry.status = 'error';
+                logEntry.durationMs = 0;
+                logEntry.resultPreview = tc.parseError.slice(0, 200);
+                emitWorker();
+                messages.push({
+                  role: 'tool',
+                  tool_name: tc.name,
+                  tool_call_id: callId,
+                  content: `Invalid tool arguments: ${tc.parseError}${retryNote}`,
+                });
+                continue;
+              }
+
+              // Read-cache deduplication for repeated read_range / read_symbol
+              const argFilePath = typeof args.filePath === 'string' ? args.filePath : '';
+              if ((tc.name === 'read_range' || tc.name === 'read_symbol') && argFilePath) {
+                const lookup =
+                  tc.name === 'read_range'
+                    ? readCache.lookupRange(
+                        argFilePath,
+                        Number(args.startLine ?? 1),
+                        Number(args.endLine ?? Number(args.startLine ?? 1) + 80),
+                        { stepId: `sw-${step}`, stepNumber: step },
+                      )
+                    : readCache.lookupSymbol(argFilePath, String(args.symbolName ?? ''), {
+                        stepId: `sw-${step}`,
+                        stepNumber: step,
+                      });
+                if (lookup.hit === 'in_context') {
+                  const cacheGuard = guard.recordInContextReadHit(tc.name, argFilePath, lookup.pointer);
+                  logEntry.status = cacheGuard.action === 'dedup' ? 'ok' : 'error';
+                  logEntry.durationMs = Date.now() - t0;
+                  logEntry.resultPreview = (cacheGuard.reason ?? lookup.pointer).slice(0, 200);
+                  emitWorker();
+                  messages.push({
+                    role: 'tool',
+                    tool_name: tc.name,
+                    tool_call_id: callId,
+                    content: cacheGuard.reason ?? lookup.pointer,
+                  });
+                  continue;
+                }
+              }
 
               const attempt = guard.recordToolAttempt(tc.name, args);
               let outText: string;
@@ -729,6 +971,8 @@ export class SwarmManager {
               if (attempt.action === 'pivot' || attempt.action === 'escalate') {
                 outText = attempt.reason ?? 'Try a different approach.';
                 isErr = true;
+              } else if (attempt.action === 'dedup') {
+                outText = attempt.reason ?? 'Already inspected in this unchanged workspace state.';
               } else {
                 try {
                   if (tc.name === 'repo_search') {
@@ -743,19 +987,41 @@ export class SwarmManager {
                       cands,
                     );
                   } else if (tc.name === 'read_symbol') {
-                    outText = runReadSymbol(
+                    const symRes = runReadSymbol(
                       rt.index,
                       this.indexer,
-                      String(args.filePath ?? ''),
+                      argFilePath,
                       String(args.symbolName ?? ''),
-                    ).output;
+                    );
+                    outText = symRes.output;
+                    readCache.recordSymbol({
+                      filePath: argFilePath,
+                      symbolName: String(args.symbolName ?? ''),
+                      startLine: symRes.startLine,
+                      endLine: symRes.endLine,
+                      output: symRes.output,
+                      source: 'tool',
+                      stepId: `sw-${step}`,
+                      stepNumber: step,
+                    });
                   } else if (tc.name === 'read_range') {
-                    outText = runReadRange(
+                    const rangeRes = runReadRange(
                       effectiveWorkdir,
-                      String(args.filePath ?? ''),
+                      argFilePath,
                       Number(args.startLine ?? 1),
                       Number(args.endLine ?? 120),
-                    ).output;
+                    );
+                    outText = rangeRes.output;
+                    readCache.recordRange({
+                      filePath: argFilePath,
+                      startLine: rangeRes.startLine,
+                      endLine: rangeRes.endLine,
+                      totalLines: rangeRes.totalLines,
+                      output: rangeRes.output,
+                      source: 'tool',
+                      stepId: `sw-${step}`,
+                      stepNumber: step,
+                    });
                   } else if (tc.name === 'list_dir') {
                     outText = runListDir(
                       effectiveWorkdir,
@@ -768,14 +1034,63 @@ export class SwarmManager {
                       String(args.pattern ?? '*'),
                       args.pathPrefix ? String(args.pathPrefix) : undefined,
                     );
+                  } else if (tc.name === '__code_paste_write' && canWrite) {
+                    const res = await runWriteFilePaste({
+                      workdir: effectiveWorkdir,
+                      filePath: argFilePath,
+                      content: String(args.content ?? ''),
+                      treeSitter: this.treeSitter,
+                      readOnly: rt.parentThread.approvalPolicy === 'read-only',
+                    });
+                    outText = res.output;
+                    isErr = !res.ok;
+                    if (res.ok) {
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Wrote ${argFilePath}`);
+                    }
+                  } else if (tc.name === '__code_paste_symbol' && canWrite) {
+                    const res = await runReplaceSymbolPaste({
+                      workdir: effectiveWorkdir,
+                      index: rt.index,
+                      indexer: this.indexer,
+                      filePath: argFilePath,
+                      symbolName: String(args.symbolName ?? ''),
+                      content: String(args.content ?? ''),
+                      treeSitter: this.treeSitter,
+                      readOnly: rt.parentThread.approvalPolicy === 'read-only',
+                    });
+                    outText = res.output;
+                    isErr = !res.ok;
+                    if (res.ok) {
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Updated ${argFilePath}::${String(args.symbolName ?? '')}`);
+                    }
+                  } else if (tc.name === '__code_paste_range' && canWrite) {
+                    const res = await runReplaceLineRange({
+                      workdir: effectiveWorkdir,
+                      filePath: argFilePath,
+                      startLine: Number(args.startLine ?? 1),
+                      endLine: Number(args.endLine ?? 1),
+                      content: String(args.content ?? ''),
+                      treeSitter: this.treeSitter,
+                      readOnly: rt.parentThread.approvalPolicy === 'read-only',
+                    });
+                    outText = res.output;
+                    isErr = !res.ok;
+                    if (res.ok) {
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
+                    }
                   } else if (tc.name === 'patch_hashline' && canWrite) {
-                    const fp = String(args.filePath ?? '');
                     const edits = normalizeHashlineEdits(
                       Array.isArray(args.edits) ? args.edits : [],
                     );
                     const res = await runPatchFile({
                       workdir: effectiveWorkdir,
-                      filePath: fp,
+                      filePath: argFilePath,
                       edits,
                       treeSitter: this.treeSitter,
                       readOnly: rt.parentThread.approvalPolicy === 'read-only',
@@ -783,14 +1098,14 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
-                      guard.invalidateOnMutation(fp);
-                      this.pushTimeline(rt, 'edit', worker.name, `Patched ${fp}`);
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
                     }
                   } else if (tc.name === 'patch_file' && canWrite) {
-                    const fp = String(args.filePath ?? '');
                     const res = await runPatchFile({
                       workdir: effectiveWorkdir,
-                      filePath: fp,
+                      filePath: argFilePath,
                       oldText: String(args.oldText ?? ''),
                       newText: String(args.newText ?? ''),
                       treeSitter: this.treeSitter,
@@ -799,14 +1114,14 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
-                      guard.invalidateOnMutation(fp);
-                      this.pushTimeline(rt, 'edit', worker.name, `Patched ${fp}`);
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
                     }
                   } else if (tc.name === 'create_file' && canWrite) {
-                    const fp = String(args.filePath ?? '');
                     const res = await runCreateFile({
                       workdir: effectiveWorkdir,
-                      filePath: fp,
+                      filePath: argFilePath,
                       content: String(args.content ?? ''),
                       treeSitter: this.treeSitter,
                       readOnly: rt.parentThread.approvalPolicy === 'read-only',
@@ -814,22 +1129,20 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
-                      guard.invalidateOnMutation(fp);
-                      this.pushTimeline(rt, 'edit', worker.name, `Wrote ${fp}`);
+                      guard.invalidateOnMutation(argFilePath);
+                      readCache.invalidate(argFilePath);
+                      this.pushTimeline(rt, 'edit', worker.name, `Wrote ${argFilePath}`);
                     }
                   } else if (tc.name === 'delete_file' && canWrite) {
-                    const fp = String(args.filePath ?? '');
                     outText = runDeleteFile({
                       workdir: effectiveWorkdir,
-                      filePath: fp,
+                      filePath: argFilePath,
                       readOnly: rt.parentThread.approvalPolicy === 'read-only',
                     }).output;
-                    guard.invalidateOnMutation(fp);
-                    this.pushTimeline(rt, 'edit', worker.name, `Deleted ${fp}`);
-                  } else if (
-                    tc.name === 'run_command' &&
-                    (canWrite || worker.role === 'verifier')
-                  ) {
+                    guard.invalidateOnMutation(argFilePath);
+                    readCache.invalidate(argFilePath);
+                    this.pushTimeline(rt, 'edit', worker.name, `Deleted ${argFilePath}`);
+                  } else if (tc.name === 'run_command' && canRunShell) {
                     const cmd = String(args.command ?? '');
                     const res = await executeSandboxedCommand({
                       command: cmd,
@@ -852,7 +1165,7 @@ export class SwarmManager {
                     workerFinished = true;
                   } else {
                     isErr = true;
-                    outText = `Tool "${tc.name}" is unavailable for workspaceMode="${worker.workspaceMode}".`;
+                    outText = `Tool "${tc.name}" is unavailable for role="${worker.role}" (${worker.workspaceMode}).`;
                   }
                 } catch (err) {
                   isErr = true;

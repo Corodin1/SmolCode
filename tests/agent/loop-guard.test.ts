@@ -27,6 +27,13 @@ describe('LoopGuard mutation-aware invalidation', () => {
     expect(guard.recordToolAttempt('run_command', { command: 'npm test' }).action).toBe('allow');
   });
 
+  it('normalizes run_command spacing and path slashes so repeated cd/shell variations are caught', () => {
+    const guard = new LoopGuard();
+    expect(guard.recordToolAttempt('run_command', { command: 'cd ./src/' }).action).toBe('allow');
+    const second = guard.recordToolAttempt('run_command', { command: 'cd  src' });
+    expect(second.action).toBe('pivot');
+  });
+
   it('never halts stuck loops—escalates with strategy-reset guidance and clears command error streaks on mutation', () => {
     const guard = new LoopGuard();
 

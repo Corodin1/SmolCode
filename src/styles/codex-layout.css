@@ -85,6 +85,15 @@ select:focus-visible,
   align-items: center;
   gap: 5px;
   min-width: 0;
+}
+
+.titlebar button,
+.titlebar input,
+.titlebar select,
+.titlebar a,
+.titlebar [role='button'],
+.titlebar [role='menu'],
+.titlebar .codex-popover {
   -webkit-app-region: no-drag;
 }
 

@@ -56,6 +56,52 @@ interface ComposerProps {
   onOpenSkills: () => void;
 }
 
+interface TriggerRange {
+  query: string;
+  start: number;
+  end: number;
+  atPromptStart: boolean;
+}
+
+function resolveComposerCursor(el: HTMLTextAreaElement | null, value: string): number {
+  if (!el || typeof el.selectionStart !== 'number') return value.length;
+  if (document.activeElement === el || el.selectionStart > 0) {
+    return Math.min(el.selectionStart, value.length);
+  }
+  return value.length;
+}
+
+function detectTriggerAtCursor(
+  value: string,
+  cursorPos: number,
+  tokenPattern: RegExp,
+): TriggerRange | null {
+  const pos = Math.max(0, Math.min(cursorPos, value.length));
+  const before = value.slice(0, pos);
+  const after = value.slice(pos);
+  if (after.length > 0 && /[A-Za-z0-9_-]/.test(after[0])) return null;
+  const match = before.match(tokenPattern);
+  if (!match) return null;
+  const fullToken = match[1];
+  const query = match[2] ?? '';
+  const start = pos - fullToken.length;
+  const atPromptStart = before.slice(0, start).trim() === '' && after.trim() === '';
+  return { query, start, end: pos, atPromptStart };
+}
+
+function spliceOutTriggerToken(
+  value: string,
+  start: number,
+  end: number,
+): { nextText: string; nextCursor: number } {
+  const left = value.slice(0, start);
+  let right = value.slice(end);
+  if ((left === '' || left.endsWith(' ')) && right.startsWith(' ')) {
+    right = right.slice(1);
+  }
+  return { nextText: left + right, nextCursor: left.length };
+}
+
 export function Composer({
   dockRef,
   centered = false,
@@ -86,21 +132,32 @@ export function Composer({
 }: ComposerProps) {
   const [text, setText] = useState(thread.draftText ?? '');
   const [suggestions, setSuggestions] = useState<SearchSuggestion[]>([]);
-  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [atMatch, setAtMatch] = useState<TriggerRange | null>(null);
+  const [slashMatch, setSlashMatch] = useState<TriggerRange | null>(null);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [followUpMode, setFollowUpMode] = useState<'queue' | 'steer'>('queue');
   const [statsOpen, setStatsOpen] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chips = thread.draftChips ?? [];
   const queued = thread.queuedPrompts ?? [];
 
+  const clearDraftSyncTimer = () => {
+    if (draftTimerRef.current) {
+      clearTimeout(draftTimerRef.current);
+      draftTimerRef.current = null;
+    }
+  };
+
   useEffect(() => {
-    const timer = setTimeout(() => {
+    clearDraftSyncTimer();
+    draftTimerRef.current = setTimeout(() => {
+      draftTimerRef.current = null;
       if (text !== thread.draftText) {
         onUpdateThread({ draftText: text });
       }
     }, 280);
-    return () => clearTimeout(timer);
+    return clearDraftSyncTimer;
   }, [text, thread.draftText, onUpdateThread]);
 
   const voice = useVoiceDictation((transcript) => {
@@ -116,43 +173,74 @@ export function Composer({
     thread.status === 'awaiting_input';
 
   const slashItems: SlashItem[] = useMemo(() => {
-    if (slashQuery === null) return [];
-    const q = slashQuery.toLowerCase();
-    const cmds: SlashItem[] = BUILTIN_SLASH_COMMANDS.filter(
-      (c) => c.name.includes(q) || c.description.toLowerCase().includes(q),
-    ).map((cmd) => ({ kind: 'command', cmd }));
-    const skillItems: SlashItem[] = skills
-      .filter((s) => s.name.toLowerCase().includes(q))
-      .slice(0, 6)
+    if (!slashMatch) return [];
+    const q = slashMatch.query.toLowerCase();
+    const cmds: SlashItem[] = slashMatch.atPromptStart
+      ? BUILTIN_SLASH_COMMANDS.filter(
+          (c) => c.name.includes(q) || c.description.toLowerCase().includes(q),
+        ).map((cmd) => ({ kind: 'command', cmd }))
+      : [];
+    const matchingSkills = skills.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (q.length >= 2 && s.description.toLowerCase().includes(q)),
+    );
+    matchingSkills.sort((a, b) => {
+      const aName = a.name.toLowerCase();
+      const bName = b.name.toLowerCase();
+      const aRank = aName.startsWith(q) ? 0 : aName.includes(q) ? 1 : 2;
+      const bRank = bName.startsWith(q) ? 0 : bName.includes(q) ? 1 : 2;
+      if (aRank !== bRank) return aRank - bRank;
+      return aName.localeCompare(bName);
+    });
+    const skillItems: SlashItem[] = matchingSkills
+      .slice(0, 24)
       .map((skill) => ({ kind: 'skill', skill }));
     return [...cmds, ...skillItems];
-  }, [slashQuery, skills]);
+  }, [slashMatch, skills]);
 
-  const handleTextChange = async (next: string) => {
+  const handleTextChange = async (next: string, el: HTMLTextAreaElement | null) => {
     setText(next);
+    const cursorPos = resolveComposerCursor(el, next);
 
-    const atMatch = next.match(/(?:^|\s)@([A-Za-z0-9_./\\-]*)$/);
-    if (atMatch && window.smolcode) {
-      setSlashQuery(null);
+    const detectedAt = detectTriggerAtCursor(next, cursorPos, /(?:^|\s)(@([A-Za-z0-9_./\\-]*))$/);
+    if (detectedAt && window.smolcode) {
+      setSlashMatch(null);
+      setAtMatch(detectedAt);
       const res = await window.smolcode.searchSymbolsAndFiles(
         thread.projectId,
-        atMatch[1],
+        detectedAt.query,
       );
       setSuggestions(res);
       setSelectedIdx(0);
       return;
     }
 
-    const slashMatch = next.match(/^\/([A-Za-z0-9_-]*)$/);
-    if (slashMatch) {
+    const detectedSlash = detectTriggerAtCursor(next, cursorPos, /(?:^|\s)(\/([A-Za-z0-9_-]*))$/);
+    if (detectedSlash) {
       setSuggestions([]);
-      setSlashQuery(slashMatch[1]);
+      setAtMatch(null);
+      setSlashMatch(detectedSlash);
       setSelectedIdx(0);
       return;
     }
 
     setSuggestions([]);
-    setSlashQuery(null);
+    setAtMatch(null);
+    setSlashMatch(null);
+  };
+
+  const focusAtCursor = (nextCursor: number) => {
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      try {
+        el.setSelectionRange(nextCursor, nextCursor);
+      } catch {
+        // Ignore in environments that reject selection updates on hidden nodes
+      }
+    });
   };
 
   const applySuggestion = (s: SearchSuggestion) => {
@@ -165,16 +253,23 @@ export function Composer({
       startLine: s.startLine,
       endLine: s.endLine,
     };
-    if (!chips.some((c) => c.id === chip.id)) {
-      onUpdateThread({ draftChips: [...chips, chip] });
-    }
-    setText((prev) => prev.replace(/(?:^|\s)@[A-Za-z0-9_./\\-]*$/, ' ').trimStart());
+    const nextChips = chips.some((c) => c.id === chip.id) ? chips : [...chips, chip];
+    const { nextText, nextCursor } = atMatch
+      ? spliceOutTriggerToken(text, atMatch.start, atMatch.end)
+      : {
+          nextText: text.replace(/(?:^|\s)@[A-Za-z0-9_./\\-]*$/, ' ').trimStart(),
+          nextCursor: text.length,
+        };
+    setText(nextText);
+    onUpdateThread({ draftChips: nextChips, draftText: nextText });
     setSuggestions([]);
-    textareaRef.current?.focus();
+    setAtMatch(null);
+    focusAtCursor(nextCursor);
   };
 
   const applySlashItem = (item: SlashItem) => {
-    setSlashQuery(null);
+    const activeMatch = slashMatch;
+    setSlashMatch(null);
     if (item.kind === 'skill') {
       const chip: ComposerChip = {
         id: `skill:${item.skill.name}`,
@@ -182,11 +277,13 @@ export function Composer({
         label: `/${item.skill.name}`,
         skillName: item.skill.name,
       };
-      if (!chips.some((c) => c.id === chip.id)) {
-        onUpdateThread({ draftChips: [...chips, chip], draftText: '' });
-      }
-      setText('');
-      textareaRef.current?.focus();
+      const nextChips = chips.some((c) => c.id === chip.id) ? chips : [...chips, chip];
+      const { nextText, nextCursor } = activeMatch
+        ? spliceOutTriggerToken(text, activeMatch.start, activeMatch.end)
+        : { nextText: '', nextCursor: 0 };
+      setText(nextText);
+      onUpdateThread({ draftChips: nextChips, draftText: nextText });
+      focusAtCursor(nextCursor);
       return;
     }
     setText('');
@@ -235,8 +332,10 @@ export function Composer({
     if (trimmed.startsWith('/') && !trimmed.includes('\n') && !trimmed.includes(' ')) {
       const cmd = trimmed.slice(1).toLowerCase();
       if (BUILTIN_SLASH_COMMANDS.some((c) => c.name === cmd)) {
+        clearDraftSyncTimer();
         setText('');
-        setSlashQuery(null);
+        setAtMatch(null);
+        setSlashMatch(null);
         onUpdateThread({ draftText: '' });
         if (cmd === 'status') setStatsOpen(true);
         else onSlashAction(cmd);
@@ -244,19 +343,23 @@ export function Composer({
       }
     }
 
+    clearDraftSyncTimer();
+    const submittedChips = chips;
+    setText('');
+    setSuggestions([]);
+    setAtMatch(null);
+    setSlashMatch(null);
+    onUpdateThread({ draftText: '', draftChips: [] });
+
     if (isBusy) {
       if (followUpMode === 'queue') {
-        onEnqueuePrompt(trimmed, chips);
+        onEnqueuePrompt(trimmed, submittedChips);
       } else {
-        onSteerThread(trimmed, chips);
+        onSteerThread(trimmed, submittedChips);
       }
     } else {
-      onSendPrompt(trimmed, chips);
+      onSendPrompt(trimmed, submittedChips);
     }
-    setText('');
-    onUpdateThread({ draftText: '', draftChips: [] });
-    setSuggestions([]);
-    setSlashQuery(null);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -282,13 +385,17 @@ export function Composer({
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault();
-        if (suggestions.length > 0) applySuggestion(suggestions[selectedIdx]);
-        else if (slashItems.length > 0) applySlashItem(slashItems[selectedIdx]);
+        if (suggestions.length > 0) {
+          applySuggestion(suggestions[selectedIdx] ?? suggestions[0]);
+        } else if (slashItems.length > 0) {
+          applySlashItem(slashItems[selectedIdx] ?? slashItems[0]);
+        }
         return;
       }
       if (e.key === 'Escape') {
         setSuggestions([]);
-        setSlashQuery(null);
+        setAtMatch(null);
+        setSlashMatch(null);
         return;
       }
     }
@@ -534,7 +641,7 @@ export function Composer({
           <textarea
             ref={textareaRef}
             value={text}
-            onChange={(e) => void handleTextChange(e.target.value)}
+            onChange={(e) => void handleTextChange(e.target.value, e.currentTarget)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={
@@ -543,8 +650,8 @@ export function Composer({
               )
                 ? 'Describe an image to generate locally...'
                 : thread.interactionMode === 'plan'
-                  ? 'Describe what to plan... (@ for files, / for commands, Shift+Tab for Build)'
-                  : 'Ask SmolCode anything, @ to add files, / for commands'
+                  ? 'Describe what to plan... (@ for files, / for skills or commands, Shift+Tab for Build)'
+                  : 'Ask SmolCode anything, @ to add files, / for skills or commands'
             }
             aria-label="Prompt composer"
             rows={2}

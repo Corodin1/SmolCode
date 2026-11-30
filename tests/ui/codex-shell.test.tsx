@@ -17,8 +17,11 @@ import { SubagentLaneCard } from '../../src/components/Thread/SubagentLaneCard';
 import { ThreadView } from '../../src/components/Thread/ThreadView';
 import { TurnItem } from '../../src/components/Thread/TurnItem';
 import { SettingsView } from '../../src/components/Views/SettingsView';
+import { McpView } from '../../src/components/Views/McpView';
 import { SkillsView } from '../../src/components/Views/SkillsView';
+import { Sidebar } from '../../src/components/Sidebar/Sidebar';
 import { Titlebar } from '../../src/components/Titlebar';
+import { DEFAULT_MCP_SERVERS, toDefaultServerConfig } from '../../electron/mcp/default-mcps';
 import { SwarmMissionControl } from '../../src/components/Swarm/SwarmMissionControl';
 import { SwarmSummaryCard } from '../../src/components/Swarm/SwarmSummaryCard';
 import { THEME_PRESETS } from '../../src/shared/theme-presets';
@@ -215,13 +218,9 @@ describe('SmolCode UI components', () => {
         vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
         projects={[]}
         activeProject={null}
-        mcpServers={[]}
         onBack={vi.fn()}
         onSaveSettings={onSaveSettings}
         onRefreshModels={vi.fn().mockResolvedValue(undefined)}
-        onSaveMcpServer={vi.fn().mockResolvedValue(undefined)}
-        onDeleteMcpServer={vi.fn().mockResolvedValue(undefined)}
-        onTestMcpServer={vi.fn().mockResolvedValue(undefined)}
       />,
     );
 
@@ -302,11 +301,54 @@ describe('SmolCode UI components', () => {
     expect(screen.getByLabelText('Scroll to latest message')).toBeInTheDocument();
   });
 
-  it('filters and runs commands inside instant CommandPalette and renders SettingsView MCP tab', () => {
+  it('filters CommandPalette, places MCP tab below Skills in Sidebar, and supports McpView defaults, JSON import & scaffolding', async () => {
     const onSelectThread = vi.fn();
     const onClose = vi.fn();
+    const onNavigateView = vi.fn();
+    const onSaveMcpServer = vi.fn().mockImplementation(async (srv) => ({
+      id: srv.id ?? 'new-mcp',
+      name: srv.name,
+      transport: srv.transport ?? 'stdio',
+      enabled: srv.enabled ?? true,
+      ...srv,
+    }));
+    const onTestMcpServer = vi.fn().mockResolvedValue(undefined);
+    const onScaffoldMcpServer = vi.fn().mockResolvedValue({
+      id: 'scaff-1',
+      name: 'sprite-tools',
+      transport: 'stdio',
+      command: 'node',
+      args: ['server.mjs'],
+      enabled: true,
+    });
+    const onCreateWithAi = vi.fn();
+    const defaultServers = DEFAULT_MCP_SERVERS.map(toDefaultServerConfig);
+
     render(
       <div>
+        <Sidebar
+          width={268}
+          centerView="mcp"
+          projects={[]}
+          threads={[]}
+          activeThreadId={null}
+          skillsCount={4}
+          mcpCount={defaultServers.length}
+          enabledMcpCount={0}
+          automationsCount={1}
+          onNewThread={vi.fn()}
+          onAddProject={vi.fn()}
+          onRemoveProject={vi.fn()}
+          onOpenProjectEnv={vi.fn()}
+          onToggleProject={vi.fn()}
+          onSelectThread={vi.fn()}
+          onRenameThread={vi.fn()}
+          onTogglePin={vi.fn()}
+          onArchiveThread={vi.fn()}
+          onDeleteThread={vi.fn()}
+          onNavigateView={onNavigateView}
+          onOpenShortcuts={vi.fn()}
+        />
         <CommandPalette
           threads={[SAMPLE_THREAD]}
           commands={[{ id: 'c1', label: 'Toggle Sidebar', group: 'View', run: vi.fn() }]}
@@ -314,20 +356,27 @@ describe('SmolCode UI components', () => {
           onClose={onClose}
         />
         <SettingsView
-          tab="mcp"
+          tab="general"
           onChangeTab={vi.fn()}
           settings={DEFAULT_APP_SETTINGS}
           models={SAMPLE_MODELS}
           vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
           projects={[]}
           activeProject={null}
-          mcpServers={[]}
           onBack={vi.fn()}
           onSaveSettings={async () => {}}
           onRefreshModels={async () => {}}
-          onSaveMcpServer={async () => {}}
-          onDeleteMcpServer={async () => {}}
-          onTestMcpServer={async () => {}}
+        />
+        <McpView
+          project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:/repo', createdAt: 1 }}
+          mcpServers={defaultServers}
+          onBack={vi.fn()}
+          onSaveMcpServer={onSaveMcpServer}
+          onDeleteMcpServer={vi.fn().mockResolvedValue(undefined)}
+          onTestMcpServer={onTestMcpServer}
+          onScaffoldMcpServer={onScaffoldMcpServer}
+          onRestoreDefaults={vi.fn().mockResolvedValue(undefined)}
+          onCreateWithAi={onCreateWithAi}
         />
       </div>,
     );
@@ -337,7 +386,83 @@ describe('SmolCode UI components', () => {
     fireEvent.click(screen.getByText('Fix auth token expiry'));
     expect(onSelectThread).toHaveBeenCalledWith('t1');
 
-    expect(screen.getByText('Add MCP server')).toBeInTheDocument();
+    // SettingsView no longer carries duplicate MCP tab
+    expect(screen.queryByRole('button', { name: 'MCP Servers' })).not.toBeInTheDocument();
+
+    // Sidebar places MCP directly below Skills
+    const sidebar = screen.getByLabelText('Workspace and thread navigation');
+    const skillsBtn = within(sidebar).getByRole('button', { name: /Skills/i });
+    const mcpBtn = within(sidebar).getByRole('button', { name: /MCP/i });
+    expect(skillsBtn.compareDocumentPosition(mcpBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(mcpBtn);
+    expect(onNavigateView).toHaveBeenCalledWith('mcp');
+
+    // McpView renders Blender, ArtCraft, Figma, Canva and other defaults
+    expect(screen.getByText('artcraft')).toBeInTheDocument();
+    expect(screen.getByText('figma')).toBeInTheDocument();
+    expect(screen.getByText('canva')).toBeInTheDocument();
+    expect(screen.getByText('playwright')).toBeInTheDocument();
+
+    // Toggle Blender enablement & Test
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Toggle blender' }));
+    });
+    expect(onSaveMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'blender', enabled: true }),
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Test' }));
+    });
+    expect(onTestMcpServer).toHaveBeenCalled();
+
+    // Create with AI trigger
+    fireEvent.click(screen.getByRole('button', { name: 'Create with AI' }));
+    expect(onCreateWithAi).toHaveBeenCalled();
+
+    // Open Add / Create panel -> Paste JSON import
+    fireEvent.click(screen.getByRole('button', { name: 'Add / Create MCP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Paste JSON' }));
+    const jsonBox = screen.getByLabelText('Paste mcpServers JSON');
+    fireEvent.change(jsonBox, {
+      target: {
+        value: JSON.stringify({
+          mcpServers: {
+            linear: { type: 'http', url: 'https://mcp.linear.app/mcp' },
+          },
+        }),
+      },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Import 1 server/i }));
+    });
+    expect(onSaveMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'linear',
+        transport: 'http',
+        url: 'https://mcp.linear.app/mcp',
+      }),
+    );
+
+    // Re-open -> Create New MCP scaffold
+    fireEvent.click(screen.getByRole('button', { name: 'Add / Create MCP' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create New MCP' }));
+    fireEvent.change(screen.getByLabelText('New MCP server slug'), {
+      target: { value: 'sprite-tools' },
+    });
+    fireEvent.change(screen.getByLabelText('New MCP server description'), {
+      target: { value: 'Sprite helper tools' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Create & connect/i }));
+    });
+    expect(onScaffoldMcpServer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'sprite-tools',
+        description: 'Sprite helper tools',
+        scope: 'repo',
+      }),
+    );
   });
 
   it('renders live command output, interactive file pills, Retry/Fix action, PlanCard progress, and Obscura settings', async () => {
@@ -404,13 +529,9 @@ describe('SmolCode UI components', () => {
           vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
           projects={[]}
           activeProject={null}
-          mcpServers={[]}
           onBack={vi.fn()}
           onSaveSettings={onSaveSettings}
           onRefreshModels={vi.fn().mockResolvedValue(undefined)}
-          onSaveMcpServer={vi.fn().mockResolvedValue(undefined)}
-          onDeleteMcpServer={vi.fn().mockResolvedValue(undefined)}
-          onTestMcpServer={vi.fn().mockResolvedValue(undefined)}
         />
       </div>,
     );
@@ -530,6 +651,101 @@ describe('SmolCode UI components', () => {
       'C:/repo/.smolcode/skills/smolcode-testing/SKILL.md',
       'p1',
     );
+  });
+
+  it('triggers slash skill autocomplete anywhere in the chat field while preserving surrounding prompt text', async () => {
+    const onUpdateThread = vi.fn();
+    const skills = [
+      {
+        id: 'builtin-emil-design-eng',
+        name: 'emil-design-eng',
+        description: "Emil Kowalski's design engineering philosophy for UI polish.",
+        sourcePath: 'builtin://emil-design-eng/SKILL.md',
+        scope: 'builtin' as const,
+        content: '# Design Engineering',
+      },
+      {
+        id: 'builtin-swarm',
+        name: 'swarm',
+        description: 'Multi-agent swarm orchestration.',
+        sourcePath: 'builtin://swarm/SKILL.md',
+        scope: 'builtin' as const,
+        content: '# Swarm',
+      },
+    ];
+
+    render(
+      <Composer
+        thread={SAMPLE_THREAD}
+        models={SAMPLE_MODELS}
+        skills={skills}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        latestTelemetry={null}
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={100}
+        contextBudget={8192}
+        onUpdateThread={onUpdateThread}
+        onSendPrompt={vi.fn()}
+        onSteerThread={vi.fn()}
+        onEnqueuePrompt={vi.fn()}
+        onRemoveQueuedPrompt={vi.fn()}
+        onStopThread={vi.fn()}
+        onSlashAction={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByLabelText('Prompt composer') as HTMLTextAreaElement;
+
+    // File paths and URLs must not open SlashMenu
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Check https://example.com/foo and src/App.tsx' } });
+    });
+    expect(screen.queryByRole('listbox', { name: 'Slash commands and skills' })).not.toBeInTheDocument();
+
+    // Typing /emil mid-sentence after prompt text opens SlashMenu with matching skills (and hides /new /compact)
+    await act(async () => {
+      fireEvent.change(textarea, { target: { value: 'Polish this modal /emil' } });
+    });
+    expect(screen.queryByRole('option', { name: /\/new/i })).not.toBeInTheDocument();
+    const emilOption = screen.getByRole('option', { name: /\/emil-design-eng/i });
+    fireEvent.click(emilOption);
+
+    expect(onUpdateThread).toHaveBeenCalledWith({
+      draftChips: [
+        {
+          id: 'skill:emil-design-eng',
+          kind: 'skill',
+          label: '/emil-design-eng',
+          skillName: 'emil-design-eng',
+        },
+      ],
+      draftText: 'Polish this modal ',
+    });
+    expect(textarea.value).toBe('Polish this modal ');
+
+    // Editing /swa in the middle of existing text (cursor between /swa and trailing words) preserves both sides
+    textarea.focus();
+    await act(async () => {
+      fireEvent.change(textarea, {
+        target: { value: 'Run /swa audit now', selectionStart: 8 },
+      });
+    });
+    const swarmOption = screen.getByRole('option', { name: /\/swarm/i });
+    fireEvent.click(swarmOption);
+    expect(onUpdateThread).toHaveBeenLastCalledWith({
+      draftChips: [
+        {
+          id: 'skill:swarm',
+          kind: 'skill',
+          label: '/swarm',
+          skillName: 'swarm',
+        },
+      ],
+      draftText: 'Run audit now',
+    });
   });
 
   it('supports TurnItem Undo triggers, multi-question Antigravity QuestionCard, and UndoConfirmModal diff preview', async () => {
@@ -1255,15 +1471,11 @@ describe('SmolCode UI components', () => {
         vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
         projects={[]}
         activeProject={null}
-        mcpServers={[]}
         onBack={vi.fn()}
         onSaveSettings={onSaveSettings}
         onRefreshModels={vi.fn(async () => {})}
         onSetProviderApiKey={onSetProviderApiKey}
         onClearProviderApiKey={onClearProviderApiKey}
-        onSaveMcpServer={vi.fn(async () => {})}
-        onDeleteMcpServer={vi.fn(async () => {})}
-        onTestMcpServer={vi.fn(async () => {})}
       />,
     );
 
@@ -1304,15 +1516,11 @@ describe('SmolCode UI components', () => {
         vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
         projects={[]}
         activeProject={null}
-        mcpServers={[]}
         onBack={vi.fn()}
         onSaveSettings={onSaveSettings}
         onRefreshModels={vi.fn(async () => {})}
         onSetProviderApiKey={onSetProviderApiKey}
         onClearProviderApiKey={onClearProviderApiKey}
-        onSaveMcpServer={vi.fn(async () => {})}
-        onDeleteMcpServer={vi.fn(async () => {})}
-        onTestMcpServer={vi.fn(async () => {})}
       />,
     );
 
@@ -1498,15 +1706,11 @@ describe('SmolCode UI components', () => {
           vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
           projects={[]}
           activeProject={null}
-          mcpServers={[]}
           onBack={vi.fn()}
           onSaveSettings={onSave}
           onRefreshModels={vi.fn(async () => {})}
           onSetProviderApiKey={vi.fn(async () => {})}
           onClearProviderApiKey={vi.fn(async () => {})}
-          onSaveMcpServer={vi.fn(async () => {})}
-          onDeleteMcpServer={vi.fn(async () => {})}
-          onTestMcpServer={vi.fn(async () => {})}
         />
       </div>,
     );
@@ -1743,13 +1947,9 @@ describe('SmolCode UI components', () => {
         vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
         projects={[]}
         activeProject={null}
-        mcpServers={[]}
         onBack={vi.fn()}
         onSaveSettings={onSave}
         onRefreshModels={vi.fn(async () => {})}
-        onSaveMcpServer={vi.fn(async () => {})}
-        onDeleteMcpServer={vi.fn(async () => {})}
-        onTestMcpServer={vi.fn(async () => {})}
       />,
     );
 
@@ -1761,5 +1961,87 @@ describe('SmolCode UI components', () => {
       themePreset: 'tokyo-night',
       theme: 'dark',
     });
+  });
+
+  it('clears the Composer chat field immediately on first message send and cancels pending draft debounce', async () => {
+    vi.useFakeTimers();
+    try {
+      const callOrder: string[] = [];
+      const onUpdateThread = vi.fn((patch: Partial<ThreadRecord>) => {
+        callOrder.push(`update:${patch.draftText ?? ''}`);
+      });
+      const onSendPrompt = vi.fn(() => {
+        callOrder.push('send');
+      });
+
+      const { rerender } = render(
+        <Composer
+          centered
+          thread={{ ...SAMPLE_THREAD, draftText: '' }}
+          models={SAMPLE_MODELS}
+          skills={[]}
+          vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+          latestTelemetry={null}
+          showAdvancedDualModel={false}
+          pinFastToCpu={false}
+          activeContextTokens={0}
+          contextBudget={16384}
+          onUpdateThread={onUpdateThread}
+          onSendPrompt={onSendPrompt}
+          onSteerThread={vi.fn()}
+          onEnqueuePrompt={vi.fn()}
+          onRemoveQueuedPrompt={vi.fn()}
+          onStopThread={vi.fn()}
+          onSlashAction={vi.fn()}
+          onAttachFiles={vi.fn()}
+          onOpenSkills={vi.fn()}
+        />,
+      );
+
+      const textarea = screen.getByLabelText('Prompt composer') as HTMLTextAreaElement;
+      fireEvent.change(textarea, { target: { value: 'First prompt in thread' } });
+      expect(textarea.value).toBe('First prompt in thread');
+
+      // Press Enter before the 280ms debounce completes
+      fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false });
+      expect(textarea.value).toBe('');
+      expect(onUpdateThread).toHaveBeenCalledWith({ draftText: '', draftChips: [] });
+      expect(onSendPrompt).toHaveBeenCalledWith('First prompt in thread', []);
+      expect(callOrder).toEqual(['update:', 'send']);
+
+      // Simulate remount transition when isEmptyActiveThread flips false after draft cleared
+      rerender(
+        <Composer
+          centered={false}
+          thread={{ ...SAMPLE_THREAD, draftText: '' }}
+          models={SAMPLE_MODELS}
+          skills={[]}
+          vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+          latestTelemetry={null}
+          showAdvancedDualModel={false}
+          pinFastToCpu={false}
+          activeContextTokens={0}
+          contextBudget={16384}
+          onUpdateThread={onUpdateThread}
+          onSendPrompt={onSendPrompt}
+          onSteerThread={vi.fn()}
+          onEnqueuePrompt={vi.fn()}
+          onRemoveQueuedPrompt={vi.fn()}
+          onStopThread={vi.fn()}
+          onSlashAction={vi.fn()}
+          onAttachFiles={vi.fn()}
+          onOpenSkills={vi.fn()}
+        />,
+      );
+
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+
+      expect((screen.getByLabelText('Prompt composer') as HTMLTextAreaElement).value).toBe('');
+      expect(onUpdateThread).not.toHaveBeenCalledWith({ draftText: 'First prompt in thread' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

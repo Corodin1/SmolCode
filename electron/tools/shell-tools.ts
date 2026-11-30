@@ -68,6 +68,17 @@ function killProcessTree(pid: number | undefined): Promise<void> {
   });
 }
 
+export function detectStatelessNavCommand(command: string, cwd: string): string | null {
+  const trimmed = command.trim();
+  if (!trimmed) return null;
+  // Allow chained commands like "cd packages/api && npm test"
+  if (/[;&|]/.test(trimmed)) return null;
+  if (/^(?:cd(?:\s+\/d)?|chdir|pushd|popd|set-location|sl|pwd)(?:\s+.*)?$/i.test(trimmed)) {
+    return `Skipped standalone navigation command "${trimmed}": every run_command starts in a fresh shell at "${cwd}", so standalone cd/pwd has no effect on later calls. Pass relative paths directly to list_dir/find_files/read_range/patch_hashline, or chain commands in one call (e.g. "cd subdir && npm test").`;
+  }
+  return null;
+}
+
 export async function executeSandboxedCommand(params: {
   command: string;
   cwd: string;
@@ -75,6 +86,11 @@ export async function executeSandboxedCommand(params: {
   signal?: AbortSignal;
   onOutputChunk?: (liveText: string) => void;
 }): Promise<{ exitCode: number; output: string; savedTokensApprox: number }> {
+  const navError = detectStatelessNavCommand(params.command, params.cwd);
+  if (navError) {
+    return { exitCode: 1, output: navError, savedTokensApprox: 0 };
+  }
+
   const timeoutMs = params.timeoutMs ?? 60_000;
   const maxBufferBytes = 4 * 1024 * 1024;
 

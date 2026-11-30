@@ -5,6 +5,7 @@ import {
   FolderPlus,
   HelpCircle,
   MoreHorizontal,
+  Plug,
   Plus,
   Search,
   Settings,
@@ -25,6 +26,8 @@ interface SidebarProps {
   threads: ThreadRecord[];
   activeThreadId: string | null;
   skillsCount: number;
+  mcpCount?: number;
+  enabledMcpCount?: number;
   automationsCount: number;
   onNewThread: (projectId?: string) => void;
   onAddProject: () => void;
@@ -47,6 +50,8 @@ export function Sidebar({
   threads,
   activeThreadId,
   skillsCount,
+  mcpCount = 0,
+  enabledMcpCount = 0,
   automationsCount,
   onNewThread,
   onAddProject,
@@ -149,6 +154,21 @@ export function Sidebar({
           {skillsCount > 0 && (
             <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
               {skillsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className="sidebar-nav-btn pressable hover-surface"
+          data-active={centerView === 'mcp'}
+          onClick={() => onNavigateView('mcp')}
+        >
+          <Plug size={14} aria-hidden="true" />
+          <span style={{ flex: 1 }}>MCP</span>
+          {mcpCount > 0 && (
+            <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              {enabledMcpCount > 0 ? `${enabledMcpCount}/${mcpCount}` : mcpCount}
             </span>
           )}
         </button>

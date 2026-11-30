@@ -89,6 +89,8 @@ const api: SmolCodeApi = {
   saveMcpServer: (server) => ipcRenderer.invoke('smolcode:save-mcp-server', server),
   deleteMcpServer: (id) => ipcRenderer.invoke('smolcode:delete-mcp-server', id),
   testMcpServer: (id) => ipcRenderer.invoke('smolcode:test-mcp-server', id),
+  scaffoldMcpServer: (input) => ipcRenderer.invoke('smolcode:scaffold-mcp-server', input),
+  restoreDefaultMcpServers: () => ipcRenderer.invoke('smolcode:restore-default-mcps'),
 
   spawnTerminal: (input) => ipcRenderer.invoke('smolcode:spawn-terminal', input),
   writeTerminal: (ptyId, data) => ipcRenderer.invoke('smolcode:write-terminal', ptyId, data),

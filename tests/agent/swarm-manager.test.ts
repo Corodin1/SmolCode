@@ -43,6 +43,8 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
 
     let coordinatorStep = 0;
     let workerCallCount = 0;
+    const workerModelsSeen: string[] = [];
+    const workerSystemPrompts: string[] = [];
     const server: Server = createServer((req, res) => {
       if (req.url === '/api/show') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -55,6 +57,7 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
         req.on('end', () => {
           const bodyStr = Buffer.concat(chunks).toString('utf8');
           const reqJson = JSON.parse(bodyStr) as {
+            model: string;
             messages: Array<{ role: string; content: string }>;
           };
           const sys = reqJson.messages[0]?.content ?? '';
@@ -62,6 +65,8 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
 
           if (sys.includes('Swarm Worker')) {
             workerCallCount += 1;
+            workerModelsSeen.push(reqJson.model);
+            workerSystemPrompts.push(sys);
             if (workerCallCount % 2 === 1) {
               res.write(
                 JSON.stringify({
@@ -209,8 +214,8 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
     const store = new SmolCodeStore(':memory:');
     store.updateSettings({
       ollamaBaseUrl: baseUrl,
-      defaultMainModel: 'qwen3.5:9b',
-      defaultFastModel: 'qwen3.5:9b',
+      defaultMainModel: 'qwen3.5:14b',
+      defaultFastModel: 'qwen3:1.7b',
       adaptiveNumCtx: false,
     });
     const ollama = new OllamaClient(baseUrl);
@@ -229,8 +234,8 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
       projectId: proj.id,
       title: 'Swarm Test',
       interactionMode: 'build',
-      mainModel: 'qwen3.5:9b',
-      fastModel: 'qwen3.5:9b',
+      mainModel: 'qwen3.5:14b',
+      fastModel: 'qwen3:1.7b',
       effort: 'high',
       approvalPolicy: 'auto',
       draftText: '',
@@ -263,6 +268,9 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
     expect(persistedSwarm.status).toBe('completed');
     expect(persistedSwarm.workers.map((w) => w.name)).toEqual(['auditor-1', 'auditor-2']);
     expect(persistedSwarm.workers.every((w) => w.status === 'done')).toBe(true);
+    expect(persistedSwarm.workers.every((w) => w.model === 'qwen3.5:14b')).toBe(true);
+    expect(workerModelsSeen.every((m) => m === 'qwen3.5:14b')).toBe(true);
+    expect(workerSystemPrompts.some((s) => s.includes('## Repo Skeleton') && s.includes('index.ts'))).toBe(true);
     expect(persistedSwarm.messages.some((m) => m.kind === 'brief')).toBe(true);
     expect(persistedSwarm.messages.some((m) => m.kind === 'result')).toBe(true);
     expect(swarmEvents.some((e) => e.type === 'swarm_updated')).toBe(true);

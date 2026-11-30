@@ -61,6 +61,7 @@ import {
   discoverSkills,
   formatSkillCatalogForPrompt,
   loadWorkspaceAgentsPrompt,
+  normalizeSkillSlug,
   readSkillDetail,
   saveSkillFile,
 } from '../tools/agents-skills';
@@ -619,6 +620,10 @@ export class AgentOrchestrator {
       }
     }
 
+    // Clear draft once submitted before emitting turn_created so empty-to-active transition never restores stale draft
+    const clearedThread = this.store.updateThread(thread.id, { draftText: '', draftChips: [] });
+    this.emit({ type: 'thread_updated', thread: clearedThread });
+
     const userTurn: TurnRecord = {
       id: randomUUID(),
       threadId: thread.id,
@@ -629,9 +634,6 @@ export class AgentOrchestrator {
     };
     this.store.insertTurn(userTurn);
     this.emit({ type: 'turn_created', threadId: thread.id, turn: userTurn });
-
-    // Clear draft once submitted
-    this.store.updateThread(thread.id, { draftText: '', draftChips: [] });
 
     const assistantTurn: TurnRecord = {
       id: randomUUID(),
@@ -815,10 +817,21 @@ export class AgentOrchestrator {
       const skillsHash = createHash('sha1').update(skillCatalog).digest('hex').slice(0, 12);
       const agentsPrompt = loadWorkspaceAgentsPrompt(params.projectRoot);
       const agentsHash = createHash('sha1').update(agentsPrompt).digest('hex').slice(0, 12);
-      const hasSkillChips = params.chips.some((c) => c.kind === 'skill');
-      const hasImageGenSkill = params.chips.some(
-        (c) => c.kind === 'skill' && (c.skillName ?? c.label).replace(/^\/+/, '').toLowerCase() === 'image-gen',
-      );
+      const inlineSkillSlugs = [...params.userPrompt.matchAll(/(?:^|\s)\/([a-z0-9][a-z0-9_-]*)/gi)]
+        .map((m) => normalizeSkillSlug(m[1]))
+        .filter((slug) =>
+          availableSkills.some(
+            (s) => s.name.toLowerCase() === slug || normalizeSkillSlug(s.name) === slug,
+          ),
+        );
+      const hasSkillChips =
+        params.chips.some((c) => c.kind === 'skill') || inlineSkillSlugs.length > 0;
+      const hasImageGenSkill =
+        params.chips.some(
+          (c) =>
+            c.kind === 'skill' &&
+            (c.skillName ?? c.label).replace(/^\/+/, '').toLowerCase() === 'image-gen',
+        ) || inlineSkillSlugs.includes('image-gen');
 
       const threadTools = buildToolListForThread(thread.interactionMode, mcpServers, {
         webLookupEnabled,

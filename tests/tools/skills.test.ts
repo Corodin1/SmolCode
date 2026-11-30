@@ -27,9 +27,11 @@ describe('Expanded Skills discovery, authoring, and SmolCode repo skills', () =>
     const skills = discoverSkills(smolRoot);
     const names = skills.map((s) => s.name);
 
-    // Built-in universal starters (including grill-me and image-gen)
+    // Built-in universal starters (including grill-me, image-gen, swarm, and emil-design-eng)
     expect(BUILTIN_SKILLS.some((s) => s.name === 'grill-me')).toBe(true);
     expect(BUILTIN_SKILLS.some((s) => s.name === 'image-gen')).toBe(true);
+    expect(BUILTIN_SKILLS.some((s) => s.name === 'swarm')).toBe(true);
+    expect(BUILTIN_SKILLS.some((s) => s.name === 'emil-design-eng')).toBe(true);
     for (const bi of BUILTIN_SKILLS) {
       expect(names).toContain(bi.name);
     }
@@ -42,6 +44,13 @@ describe('Expanded Skills discovery, authoring, and SmolCode repo skills', () =>
     expect(grill.found).toBe(true);
     expect(grill.output).toContain('request_user_input');
     expect(grill.output).toContain('(Recommended)');
+
+    const emil = readSkillDetail(skills, 'emil-design-eng');
+    expect(emil.found).toBe(true);
+    expect(emil.skill?.scope).toBe('builtin');
+    expect(emil.output).toContain('| Before | After | Why |');
+    expect(emil.output).toContain('scale(0.97)');
+    expect(emil.output).toContain('prefers-reduced-motion');
 
     // SmolCode workspace skills
     expect(names).toEqual(

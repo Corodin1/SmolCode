@@ -13,6 +13,7 @@ import { ThreadView } from './components/Thread/ThreadView';
 import { Titlebar } from './components/Titlebar';
 import { ArchivedThreadsView } from './components/Views/ArchivedThreadsView';
 import { AutomationsView } from './components/Views/AutomationsView';
+import { McpView } from './components/Views/McpView';
 import { SettingsView } from './components/Views/SettingsView';
 import { SkillsView } from './components/Views/SkillsView';
 import type { ApprovalRequest, ThreadRecord } from './shared/types';
@@ -211,8 +212,7 @@ export function App() {
       return;
     }
     if (cmdName === 'mcp') {
-      ws.setSettingsTab('mcp');
-      ws.setCenterView('settings');
+      ws.setCenterView('mcp');
       return;
     }
     if (!th) return;
@@ -260,6 +260,12 @@ export function App() {
       label: 'Browse Skills',
       group: 'Navigation',
       run: () => ws.setCenterView('skills'),
+    },
+    {
+      id: 'cmd-mcp',
+      label: 'Browse MCP Servers',
+      group: 'Navigation',
+      run: () => ws.setCenterView('mcp'),
     },
     {
       id: 'cmd-automations',
@@ -375,6 +381,8 @@ export function App() {
               threads={ws.threads}
               activeThreadId={ws.activeThreadId}
               skillsCount={ws.skills.length}
+              mcpCount={ws.mcpServers.length}
+              enabledMcpCount={ws.mcpServers.filter((s) => s.enabled).length}
               automationsCount={ws.automations.length}
               onNewThread={(pid) => {
                 const target = pid ?? ws.activeProject?.id;
@@ -474,6 +482,70 @@ export function App() {
                 ws.setCenterView('thread');
               }}
             />
+          ) : ws.centerView === 'mcp' ? (
+            <McpView
+              project={ws.activeProject}
+              mcpServers={ws.mcpServers}
+              onBack={() => ws.setCenterView('thread')}
+              onSaveMcpServer={async (srv) => {
+                const saved = await window.smolcode.saveMcpServer(srv);
+                ws.setMcpServers((prev) =>
+                  prev.some((s) => s.id === saved.id)
+                    ? prev.map((s) => (s.id === saved.id ? saved : s))
+                    : [...prev, saved],
+                );
+                return saved;
+              }}
+              onDeleteMcpServer={async (id) => {
+                await window.smolcode.deleteMcpServer(id);
+                ws.setMcpServers((prev) => prev.filter((s) => s.id !== id));
+                ws.showToast('Deleted MCP server');
+              }}
+              onTestMcpServer={async (id) => {
+                const tested = await window.smolcode.testMcpServer(id);
+                ws.setMcpServers((prev) =>
+                  prev.map((s) => (s.id === tested.id ? tested : s)),
+                );
+                if (tested.lastStatus === 'ok') {
+                  ws.showToast(`${tested.name}: ${tested.tools?.length ?? 0} tools ready`);
+                } else if (tested.lastError) {
+                  ws.showToast(`${tested.name} connection failed`);
+                }
+                return tested;
+              }}
+              onScaffoldMcpServer={async (input) => {
+                const created = await window.smolcode.scaffoldMcpServer(input);
+                ws.setMcpServers((prev) =>
+                  prev.some((s) => s.id === created.id)
+                    ? prev.map((s) => (s.id === created.id ? created : s))
+                    : [...prev, created],
+                );
+                ws.showToast(`Created MCP server "${created.name}"`);
+                return created;
+              }}
+              onRestoreDefaults={async () => {
+                const refreshed = await window.smolcode.restoreDefaultMcpServers();
+                ws.setMcpServers(refreshed);
+                ws.showToast('Default MCP servers restored');
+              }}
+              onCreateWithAi={() => {
+                if (ws.activeThread) {
+                  void ws.updateThread(ws.activeThread.id, {
+                    draftText:
+                      'Build a custom local Node.js stdio MCP server in .smolcode/mcp/ (implementing initialize, tools/list, and tools/call over JSON-RPC 2.0) for: ',
+                  });
+                  setComposerRevision((r) => r + 1);
+                }
+                ws.setCenterView('thread');
+              }}
+              onOpenSourceFile={(filePath) => {
+                void window.smolcode
+                  ?.openInEditor(filePath, ws.settings.preferredEditor)
+                  .then((res) => {
+                    if (res?.message) ws.showToast(res.message);
+                  });
+              }}
+            />
           ) : ws.centerView === 'automations' ? (
             <AutomationsView
               project={ws.activeProject}
@@ -510,7 +582,6 @@ export function App() {
               vram={ws.vram}
               projects={ws.projects}
               activeProject={ws.activeProject}
-              mcpServers={ws.mcpServers}
               onBack={() => ws.setCenterView('thread')}
               onSaveSettings={async (patch) => {
                 await ws.updateSettings(patch);
@@ -520,24 +591,6 @@ export function App() {
               }}
               onSetProviderApiKey={ws.setProviderApiKey}
               onClearProviderApiKey={ws.clearProviderApiKey}
-              onSaveMcpServer={async (srv) => {
-                const saved = await window.smolcode.saveMcpServer(srv);
-                ws.setMcpServers((prev) =>
-                  prev.some((s) => s.id === saved.id)
-                    ? prev.map((s) => (s.id === saved.id ? saved : s))
-                    : [...prev, saved],
-                );
-              }}
-              onDeleteMcpServer={async (id) => {
-                await window.smolcode.deleteMcpServer(id);
-                ws.setMcpServers((prev) => prev.filter((s) => s.id !== id));
-              }}
-              onTestMcpServer={async (id) => {
-                const tested = await window.smolcode.testMcpServer(id);
-                ws.setMcpServers((prev) =>
-                  prev.map((s) => (s.id === tested.id ? tested : s)),
-                );
-              }}
             />
           ) : ws.centerView === 'archived' ? (
             <ArchivedThreadsView

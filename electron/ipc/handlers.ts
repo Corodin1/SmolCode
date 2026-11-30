@@ -23,12 +23,14 @@ import type {
   McpServerConfig,
   PreferredEditor,
   ProjectEnvironment,
+  ScaffoldMcpInput,
   ThreadRecord,
 } from '../../src/shared/types';
 import type { AutomationRunner } from '../agent/automation-runner';
 import type { AgentOrchestrator } from '../agent/orchestrator';
 import type { InferenceRouter } from '../inference/router';
 import type { McpManager } from '../mcp/mcp-manager';
+import { scaffoldLocalMcpServer } from '../mcp/mcp-scaffolder';
 import type { OllamaClient } from '../ollama/client';
 import type { VramScheduler } from '../ollama/vram-scheduler';
 import type { SmolCodeStore } from '../store/database';
@@ -655,6 +657,47 @@ export function registerIpcHandlers(deps: {
       });
     }
   });
+
+  ipcMain.handle(
+    'smolcode:scaffold-mcp-server',
+    async (_e, input: ScaffoldMcpInput) => {
+      const project = input.projectId ? store.getProject(input.projectId) : null;
+      const scaffolded = scaffoldLocalMcpServer(input, project?.rootPath);
+      const saved = store.saveMcpServer({
+        name: scaffolded.slug,
+        transport: 'stdio',
+        command: scaffolded.command,
+        args: scaffolded.args,
+        env: {},
+        enabled: true,
+        description: scaffolded.description,
+        setupHint: `Local Node.js MCP server at ${scaffolded.serverScriptPath}`,
+        category: 'custom',
+        isDefault: false,
+        sourcePath: scaffolded.serverScriptPath,
+      });
+      void mcp.invalidateServer(saved.id);
+      try {
+        const tools = await mcp.listTools(saved);
+        return store.saveMcpServer({
+          ...saved,
+          lastStatus: 'ok',
+          lastError: undefined,
+          tools,
+        });
+      } catch (err) {
+        return store.saveMcpServer({
+          ...saved,
+          lastStatus: 'error',
+          lastError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+  );
+
+  ipcMain.handle('smolcode:restore-default-mcps', () =>
+    store.restoreDefaultMcpServers(),
+  );
 
   ipcMain.handle(
     'smolcode:spawn-terminal',

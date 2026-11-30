@@ -136,4 +136,66 @@ Coordinate specialized parallel workers using SmolCode's Antigravity-style Swarm
    - Call \`swarm_wait\` to collect worker results once all parallel branches finish.
    - Review worker summaries and worktree modified files, run final verification if needed, and summarize ready-to-merge worktrees cleanly before \`finish_turn\`.`,
   },
+  {
+    id: 'builtin-emil-design-eng',
+    name: 'emil-design-eng',
+    description:
+      "Emil Kowalski's design engineering philosophy for UI polish, component craft, animation decisions, springs, CSS transforms, and accessibility.",
+    sourcePath: 'builtin://emil-design-eng/SKILL.md',
+    scope: 'builtin',
+    tags: ['ui', 'design', 'animation', 'polish', 'css'],
+    content: `# Design Engineering (Emil Kowalski)
+
+## Initial Response vs Task Execution
+- If invoked alone without a specific UI task or question, reply only with:
+  > I'm ready to help you build interfaces that feel right, my knowledge comes from Emil Kowalski's design engineering philosophy.
+- Otherwise, apply these principles directly to the requested UI work.
+
+## Core Philosophy
+- **Taste is trained:** Study why great interfaces feel right—reverse-engineer animations and interactions.
+- **Unseen details compound:** Invisible correctness (origin-aware popovers, press scale, hover media queries, edge-case handling) creates software users love.
+- **Beauty is leverage:** Good defaults and crisp motion differentiate software.
+
+## Review Format (Required When Reviewing UI Code)
+Always output a single markdown table with exact columns—never a list of "Before:" / "After:" lines:
+
+| Before | After | Why |
+| --- | --- | --- |
+| \`transition: all 300ms\` | \`transition: transform 200ms ease-out\` | Specify exact properties; avoid \`all\` |
+| \`transform: scale(0)\` | \`transform: scale(0.95); opacity: 0\` | Nothing in the real world appears from nothing |
+| \`ease-in\` on dropdown | \`ease-out\` with custom curve | \`ease-in\` feels sluggish; \`ease-out\` gives instant feedback |
+| No \`:active\` state on button | \`transform: scale(0.97)\` on \`:active\` | Buttons must feel responsive to press |
+| \`transform-origin: center\` on popover | \`transform-origin: var(--transform-origin)\` | Popovers scale from their trigger (modals stay centered) |
+
+## Animation Decision Framework
+1. **Should it animate at all?**
+   - **100+ times/day** (keyboard shortcuts, command palette): **No animation. Ever.**
+   - **Tens of times/day** (hover effects, list navigation): Remove or drastically reduce.
+   - **Occasional** (modals, drawers, toasts): Standard animation (\`<= 300ms\`).
+   - **Rare/first-time** (onboarding, celebrations): Can add delight.
+2. **What is the purpose?** Spatial consistency, state indication, explanation, tactile feedback, or preventing jarring layout/visibility jumps. Never animate just "because it looks cool" on frequent actions.
+3. **Easing curves (custom over weak defaults):**
+   - Entering/exiting: \`cubic-bezier(0.23, 1, 0.32, 1)\` (\`--ease-out\`)
+   - On-screen movement/morph: \`cubic-bezier(0.77, 0, 0.175, 1)\` (\`--ease-in-out\`)
+   - iOS-like drawers: \`cubic-bezier(0.32, 0.72, 0, 1)\` (\`--ease-drawer\`)
+   - Hover/color changes: \`ease\`; constant motion: \`linear\`. **Never use \`ease-in\` for UI interactions.**
+4. **Durations & perceived speed:** Button press \`100–160ms\`, tooltips/small popovers \`125–200ms\`, dropdowns/selects \`150–250ms\`, modals/drawers \`200–500ms\`. Keep UI transitions \`<= 300ms\`. Use **asymmetric timing** (slow deliberate press like \`2s linear\`, fast snappy release \`200ms ease-out\`).
+
+## Component, Transform & Spring Craft
+- **Tactile press:** Add \`transition: transform 160ms ease-out\` + \`:active { transform: scale(0.97) }\` (subtle \`0.95–0.98\`).
+- **Natural enter/exit:** Never animate from \`scale(0)\`; start from \`scale(0.95); opacity: 0\`. Popovers use trigger \`transform-origin\`; modals stay centered.
+- **Instant subsequent tooltips:** Initial tooltip delays before opening; adjacent tooltips open with \`transition-duration: 0ms\` while one is already open.
+- **Transitions over keyframes:** Use CSS transitions (or \`@starting-style\`) so rapid toggles interrupt and retarget smoothly instead of restarting from zero.
+- **Springs:** Prefer \`{ type: "spring", duration: 0.5, bounce: 0.2 }\` (or subtle bounce \`0.1–0.3\`) for momentum/interruptible drag gestures.
+- **Transforms & \`clip-path\`:** Use percentage \`translateY(100%)\` relative to own size; mask crossfades with subtle \`filter: blur(2px)\`; use \`clip-path: inset(...)\` for seamless tab highlight clips, hold-to-delete overlays, scroll reveals, and comparison sliders.
+- **Gestures:** Support velocity-based dismissal (\`velocity > 0.11\`), boundary damping/friction, pointer capture, and multi-touch guards.
+- **Staggers:** Keep stagger delays short (\`30–80ms\` per item) and purely decorative—never block interaction.
+
+## Performance & Accessibility Rules
+- **Animate only \`transform\` and \`opacity\`** (GPU-composited; never animate \`width\`, \`height\`, \`padding\`, or \`margin\`).
+- **Avoid animating inherited CSS variables on parent containers** (update \`transform\` directly on the target element).
+- **Framer Motion caveat:** Use \`animate={{ transform: "translateX(100px)" }}\` instead of shorthand \`x\`/\`y\` for GPU acceleration under load; prefer CSS animations/WAAPI over rAF when the main thread is busy.
+- **\`prefers-reduced-motion: reduce\`:** Replace transform/position motion with gentle opacity fades (\`0.2s ease\`) rather than stripping comprehension.
+- **Touch hover parity:** Wrap hover transforms in \`@media (hover: hover) and (pointer: fine)\` so touch taps don't get stuck in hover states.`,
+  },
 ];

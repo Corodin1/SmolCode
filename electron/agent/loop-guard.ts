@@ -139,11 +139,25 @@ export class LoopGuard {
     }
   }
 
+  private normalizeCommandForGuard(rawCmd: string): string {
+    return rawCmd
+      .trim()
+      .replace(/\s+/g, ' ')
+      .replace(/^cd\s+\/d\s+/i, 'cd ')
+      .replace(/['"]/g, '')
+      .replace(/\\/g, '/')
+      .replace(/\.\//g, '')
+      .replace(/\/+$/g, '')
+      .toLowerCase();
+  }
+
   private fingerprint(toolName: string, args: Record<string, unknown>): string {
-    const normalizedArgs =
-      typeof args.filePath === 'string'
-        ? { ...args, filePath: normalizeGuardPath(args.filePath) }
-        : args;
+    let normalizedArgs = args;
+    if (typeof args.filePath === 'string') {
+      normalizedArgs = { ...args, filePath: normalizeGuardPath(args.filePath) };
+    } else if (toolName === 'run_command' && typeof args.command === 'string') {
+      normalizedArgs = { ...args, command: this.normalizeCommandForGuard(args.command) };
+    }
     const stable = canonicalStringify(normalizedArgs);
     const epochScoped =
       READ_ONLY_LOOP_TOOLS.has(toolName) || toolName === 'run_command'

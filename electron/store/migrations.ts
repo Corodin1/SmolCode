@@ -200,6 +200,16 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE turns ADD COLUMN swarm_json TEXT;
     `,
   },
+  {
+    version: 8,
+    sql: `
+      ALTER TABLE mcp_servers ADD COLUMN description TEXT;
+      ALTER TABLE mcp_servers ADD COLUMN setup_hint TEXT;
+      ALTER TABLE mcp_servers ADD COLUMN category TEXT;
+      ALTER TABLE mcp_servers ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE mcp_servers ADD COLUMN source_path TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

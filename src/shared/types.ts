@@ -83,14 +83,13 @@ export type FontSizeScale = 'sm' | 'md' | 'lg';
 
 export type GlassIntensity = 'off' | 'subtle' | 'rich';
 
-export type CenterView = 'thread' | 'skills' | 'automations' | 'settings' | 'archived';
+export type CenterView = 'thread' | 'skills' | 'mcp' | 'automations' | 'settings' | 'archived';
 
 export type SettingsTab =
   | 'general'
   | 'appearance'
   | 'models'
   | 'environments'
-  | 'mcp'
   | 'voice'
   | 'shortcuts';
 
@@ -545,6 +544,8 @@ export interface AutomationRule {
   lastThreadId: string | null;
 }
 
+export type McpServerCategory = 'creative' | 'dev' | 'browser' | 'reasoning' | 'custom';
+
 export interface McpToolSummary {
   name: string;
   description: string;
@@ -563,6 +564,20 @@ export interface McpServerConfig {
   lastStatus?: 'idle' | 'ok' | 'error';
   lastError?: string;
   tools?: McpToolSummary[];
+  description?: string;
+  setupHint?: string;
+  category?: McpServerCategory;
+  isDefault?: boolean;
+  sourcePath?: string;
+}
+
+export interface ScaffoldMcpInput {
+  projectId?: string;
+  scope: 'repo' | 'global';
+  name: string;
+  description: string;
+  toolName?: string;
+  toolDescription?: string;
 }
 
 export interface ProjectEnvironment {
@@ -790,6 +805,8 @@ export interface SmolCodeApi {
   ): Promise<McpServerConfig>;
   deleteMcpServer(id: string): Promise<void>;
   testMcpServer(id: string): Promise<McpServerConfig>;
+  scaffoldMcpServer(input: ScaffoldMcpInput): Promise<McpServerConfig>;
+  restoreDefaultMcpServers(): Promise<McpServerConfig[]>;
 
   // Terminal PTY
   spawnTerminal(input: {

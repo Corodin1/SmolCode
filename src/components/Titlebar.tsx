@@ -119,13 +119,15 @@ export function Titlebar({
   const viewLabel =
     centerView === 'skills'
       ? 'Skills'
-      : centerView === 'automations'
-        ? 'Automations'
-        : centerView === 'settings'
-          ? 'Settings'
-          : centerView === 'archived'
-            ? 'Archived Threads'
-            : null;
+      : centerView === 'mcp'
+        ? 'MCP Servers'
+        : centerView === 'automations'
+          ? 'Automations'
+          : centerView === 'settings'
+            ? 'Settings'
+            : centerView === 'archived'
+              ? 'Archived Threads'
+              : null;
 
   return (
     <header
