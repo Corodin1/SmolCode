@@ -391,4 +391,152 @@ describe('CloudClient, SecretsManager & InferenceRouter', () => {
     expect(msgs[1].reasoning_content).toBe('Need to read foo.ts first.');
     expect(msgs[3].reasoning_content).toBe('');
   });
+
+  it('sanitizes nested anyOf/oneOf/allOf/$ref schemas and omits empty parameters for Gemini', async () => {
+    const cleaned = sanitizeGeminiSchema({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $defs: {
+        Node: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: { type: 'string', default: 'n1' },
+            next: { $ref: '#/$defs/Node' },
+          },
+          required: ['id', 'ghostField'],
+        },
+      },
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        payload: {
+          anyOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              properties: { count: { type: 'integer', exclusiveMinimum: 1 } },
+              required: ['count'],
+            },
+            { type: 'string', const: 'auto' },
+          ],
+        },
+        optionalObj: {
+          anyOf: [
+            {
+              type: 'object',
+              additionalProperties: false,
+              properties: { enabled: { type: 'boolean', default: true } },
+            },
+            { type: 'null' },
+          ],
+          description: 'Optional config',
+        },
+        variant: {
+          oneOf: [
+            { type: 'object', additionalProperties: false, properties: { a: { type: 'string' } } },
+            { type: 'array', prefixItems: [{ type: 'string', default: 'x' }] },
+          ],
+        },
+        merged: {
+          allOf: [
+            { $ref: '#/$defs/Node' },
+            { properties: { label: { type: ['string', 'null'] } }, required: ['label'] },
+          ],
+        },
+      },
+    });
+
+    expect(cleaned).toEqual({
+      type: 'object',
+      properties: {
+        payload: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: { count: { type: 'integer', minimum: 1 } },
+              required: ['count'],
+            },
+            { type: 'string', enum: ['auto'] },
+          ],
+        },
+        optionalObj: {
+          type: 'object',
+          properties: { enabled: { type: 'boolean' } },
+          nullable: true,
+          description: 'Optional config',
+        },
+        variant: {
+          anyOf: [
+            { type: 'object', properties: { a: { type: 'string' } } },
+            { type: 'array', items: { type: 'string' } },
+          ],
+        },
+        merged: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            next: { type: 'object' },
+            label: { type: 'string', nullable: true },
+          },
+          required: ['id', 'label'],
+        },
+      },
+    });
+
+    const client = new CloudClient();
+    let sentDecls: Array<Record<string, unknown>> = [];
+    const geminiBase = await startMockServer((_url, _m, _h, rawBody) => {
+      const body = JSON.parse(rawBody) as {
+        tools?: Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+      };
+      sentDecls = body.tools?.[0].functionDeclarations ?? [];
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] } }] })}\n\n`,
+      };
+    });
+
+    await client.chatStream(
+      'gemini',
+      'gm-key',
+      {
+        model: 'gemini-2.5-flash',
+        messages: [{ role: 'user', content: 'hi' }],
+        tools: [
+          {
+            type: 'function',
+            function: {
+              name: 'no_args_tool',
+              description: 'No args',
+              parameters: { type: 'object', properties: {} },
+            },
+          },
+          {
+            type: 'function',
+            function: {
+              name: 'union_tool',
+              description: 'Union param',
+              parameters: {
+                type: 'object',
+                properties: {
+                  value: {
+                    anyOf: [
+                      { type: 'object', additionalProperties: false, properties: { k: { type: 'string' } } },
+                      { type: 'string' },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+      { baseUrl: geminiBase },
+    );
+
+    expect(sentDecls).toHaveLength(2);
+    expect(sentDecls[0]).not.toHaveProperty('parameters');
+    expect(JSON.stringify(sentDecls[1])).not.toContain('additionalProperties');
+  });
 });

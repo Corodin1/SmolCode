@@ -158,46 +158,305 @@ function scoreModelOrder(provider: CloudProvider, id: string): number {
   return 8;
 }
 
+type SchemaRecord = Record<string, unknown>;
+
+const GEMINI_SCHEMA_ALLOWED_KEYS = new Set([
+  'type',
+  'format',
+  'title',
+  'description',
+  'nullable',
+  'enum',
+  'maxItems',
+  'minItems',
+  'properties',
+  'required',
+  'minProperties',
+  'maxProperties',
+  'minimum',
+  'maximum',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'example',
+  'anyOf',
+  'propertyOrdering',
+  'items',
+]);
+
+const GEMINI_SCHEMA_HANDLED_KEYS = new Set([
+  'type',
+  'properties',
+  'items',
+  'prefixItems',
+  'anyOf',
+  'any_of',
+  'oneOf',
+  'one_of',
+  'allOf',
+  'const',
+  'enum',
+  '$ref',
+  '$defs',
+  'definitions',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+]);
+
+function isPlainRecord(val: unknown): val is SchemaRecord {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function resolveJsonPointer(root: SchemaRecord, ref: string): SchemaRecord | undefined {
+  if (!ref.startsWith('#/')) return undefined;
+  const parts = ref
+    .slice(2)
+    .split('/')
+    .map((part) => decodeURIComponent(part).replace(/~1/g, '/').replace(/~0/g, '~'));
+  let cur: unknown = root;
+  for (const part of parts) {
+    if (!isPlainRecord(cur)) return undefined;
+    cur = cur[part];
+  }
+  return isPlainRecord(cur) ? cur : undefined;
+}
+
+function mergeSanitizedSchemas(base: SchemaRecord, overlay: SchemaRecord): SchemaRecord {
+  const merged: SchemaRecord = { ...base, ...overlay };
+  if (isPlainRecord(base.properties) && isPlainRecord(overlay.properties)) {
+    merged.properties = { ...base.properties, ...overlay.properties };
+  }
+  if (Array.isArray(base.required) || Array.isArray(overlay.required)) {
+    const reqSet = new Set<string>();
+    for (const r of (base.required as unknown[]) ?? []) {
+      if (typeof r === 'string') reqSet.add(r);
+    }
+    for (const r of (overlay.required as unknown[]) ?? []) {
+      if (typeof r === 'string') reqSet.add(r);
+    }
+    if (reqSet.size > 0) merged.required = Array.from(reqSet);
+  }
+  return merged;
+}
+
+function sanitizeGeminiSchemaNode(
+  schema: SchemaRecord,
+  root: SchemaRecord,
+  seenRefs: Set<string>,
+): { schema: SchemaRecord; isNullOnly: boolean } {
+  if (typeof schema.$ref === 'string') {
+    const ref = schema.$ref;
+    const sibling: SchemaRecord = {};
+    for (const [k, v] of Object.entries(schema)) {
+      if (k !== '$ref') sibling[k] = v;
+    }
+    const hasSiblings = Object.keys(sibling).length > 0;
+    const siblingResult = hasSiblings
+      ? sanitizeGeminiSchemaNode(sibling, root, seenRefs)
+      : { schema: {}, isNullOnly: false };
+
+    if (!seenRefs.has(ref)) {
+      const target = resolveJsonPointer(root, ref);
+      if (target) {
+        const nextSeen = new Set(seenRefs);
+        nextSeen.add(ref);
+        const targetResult = sanitizeGeminiSchemaNode(target, root, nextSeen);
+        const merged = mergeSanitizedSchemas(targetResult.schema, siblingResult.schema);
+        return {
+          schema: merged,
+          isNullOnly: targetResult.isNullOnly && !hasSiblings,
+        };
+      }
+    }
+    if (Object.keys(siblingResult.schema).length > 0) {
+      return siblingResult;
+    }
+    return { schema: { type: 'object' }, isNullOnly: false };
+  }
+
+  let out: SchemaRecord = {};
+  let isNullOnly = false;
+
+  if (Array.isArray(schema.allOf)) {
+    for (const branch of schema.allOf) {
+      if (!isPlainRecord(branch)) continue;
+      const res = sanitizeGeminiSchemaNode(branch, root, seenRefs);
+      out = mergeSanitizedSchemas(out, res.schema);
+    }
+  }
+
+  for (const [key, val] of Object.entries(schema)) {
+    if (GEMINI_SCHEMA_HANDLED_KEYS.has(key)) continue;
+    if (GEMINI_SCHEMA_ALLOWED_KEYS.has(key) && val !== undefined) {
+      out[key] = val;
+    }
+  }
+
+  if (
+    typeof schema.exclusiveMinimum === 'number' &&
+    out.minimum === undefined &&
+    typeof schema.minimum !== 'number'
+  ) {
+    out.minimum = schema.exclusiveMinimum;
+  }
+  if (
+    typeof schema.exclusiveMaximum === 'number' &&
+    out.maximum === undefined &&
+    typeof schema.maximum !== 'number'
+  ) {
+    out.maximum = schema.exclusiveMaximum;
+  }
+
+  if (isPlainRecord(schema.properties)) {
+    const cleanedProps: SchemaRecord = {};
+    for (const [pk, pv] of Object.entries(schema.properties)) {
+      if (isPlainRecord(pv)) {
+        cleanedProps[pk] = sanitizeGeminiSchemaNode(pv, root, seenRefs).schema;
+      } else if (pv === true) {
+        cleanedProps[pk] = { type: 'string' };
+      } else if (pv !== false) {
+        cleanedProps[pk] = pv;
+      }
+    }
+    out.properties = isPlainRecord(out.properties)
+      ? { ...out.properties, ...cleanedProps }
+      : cleanedProps;
+  }
+
+  const rawItems = schema.items !== undefined ? schema.items : schema.prefixItems;
+  if (isPlainRecord(rawItems)) {
+    out.items = sanitizeGeminiSchemaNode(rawItems, root, seenRefs).schema;
+  } else if (Array.isArray(rawItems)) {
+    const itemSchemas = rawItems
+      .filter(isPlainRecord)
+      .map((item) => sanitizeGeminiSchemaNode(item, root, seenRefs).schema);
+    if (itemSchemas.length === 1) {
+      out.items = itemSchemas[0];
+    } else if (itemSchemas.length > 1) {
+      out.items = { anyOf: itemSchemas };
+    } else {
+      out.items = { type: 'string' };
+    }
+  }
+
+  const hasObjectOrArrayStructure = Boolean(out.properties || out.items);
+  const hasUnionKeywords = Boolean(
+    schema.anyOf || schema.any_of || schema.oneOf || schema.one_of,
+  );
+
+  if (Array.isArray(schema.type)) {
+    const hasNull = schema.type.includes('null');
+    const nonNull = schema.type.filter(
+      (t): t is string => typeof t === 'string' && t !== 'null',
+    );
+    if (hasNull) out.nullable = true;
+    if (nonNull.length === 1) {
+      out.type = nonNull[0];
+    } else if (nonNull.length > 1) {
+      if (!out.anyOf) {
+        out.anyOf = nonNull.map((t) => ({ type: t }));
+      }
+    } else {
+      if (!hasObjectOrArrayStructure && !hasUnionKeywords) isNullOnly = true;
+      out.type = 'string';
+    }
+  } else if (schema.type === 'null') {
+    out.nullable = true;
+    if (!hasObjectOrArrayStructure && !hasUnionKeywords) isNullOnly = true;
+    out.type = 'string';
+  } else if (typeof schema.type === 'string') {
+    out.type = schema.type;
+  }
+
+  if ('const' in schema && schema.const !== undefined) {
+    const c = schema.const;
+    if (c === null) {
+      out.nullable = true;
+      if (!out.type) out.type = 'string';
+      if (!hasObjectOrArrayStructure && !hasUnionKeywords) isNullOnly = true;
+    } else if (typeof c === 'string') {
+      if (!out.type) out.type = 'string';
+      if (!Array.isArray(schema.enum)) out.enum = [c];
+    } else if (typeof c === 'boolean') {
+      if (!out.type) out.type = 'boolean';
+    } else if (typeof c === 'number') {
+      if (!out.type) out.type = Number.isInteger(c) ? 'integer' : 'number';
+    }
+  }
+
+  if (Array.isArray(schema.enum)) {
+    if (schema.enum.some((v) => v === null)) {
+      out.nullable = true;
+    }
+    const nonNullEnum = schema.enum.filter((v) => v !== null && v !== undefined);
+    if (nonNullEnum.length > 0) {
+      if (!out.type || out.type === 'string') {
+        out.type = 'string';
+        out.enum = nonNullEnum.map((v) => String(v));
+      } else if (nonNullEnum.every((v) => typeof v === 'string')) {
+        out.enum = nonNullEnum;
+      }
+    }
+  }
+
+  const rawUnion = schema.anyOf ?? schema.any_of ?? schema.oneOf ?? schema.one_of;
+  if (Array.isArray(rawUnion)) {
+    const cleanedBranches: SchemaRecord[] = [];
+    let hasNullBranch = false;
+    for (const branch of rawUnion) {
+      if (!isPlainRecord(branch)) continue;
+      const res = sanitizeGeminiSchemaNode(branch, root, seenRefs);
+      if (res.isNullOnly) {
+        hasNullBranch = true;
+      } else {
+        cleanedBranches.push(res.schema);
+      }
+    }
+    if (hasNullBranch) {
+      out.nullable = true;
+    }
+    if (cleanedBranches.length === 1) {
+      out = mergeSanitizedSchemas(cleanedBranches[0], out);
+    } else if (cleanedBranches.length > 1) {
+      out.anyOf = cleanedBranches;
+    } else if (hasNullBranch && !hasObjectOrArrayStructure) {
+      isNullOnly = true;
+      out.type = out.type ?? 'string';
+    }
+  }
+
+  if (!out.type && out.properties) {
+    out.type = 'object';
+  }
+  if (out.type === 'array' && !out.items) {
+    out.items = { type: 'string' };
+  }
+  if (Array.isArray(out.required) && isPlainRecord(out.properties)) {
+    const propKeys = new Set(Object.keys(out.properties));
+    const filteredReq = out.required.filter(
+      (r): r is string => typeof r === 'string' && propKeys.has(r),
+    );
+    if (filteredReq.length > 0) {
+      out.required = filteredReq;
+    } else {
+      delete out.required;
+    }
+  }
+
+  return { schema: out, isNullOnly };
+}
+
 /**
- * Recursively strips JSON Schema keywords rejected by Gemini's FunctionDeclaration schema validator.
+ * Recursively converts a JSON Schema into Gemini's OpenAPI-subset Schema proto,
+ * sanitizing combinators (`anyOf`/`oneOf`/`allOf`), `$ref`s, nullable types, and unsupported keywords.
  */
 export function sanitizeGeminiSchema(
   schema: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  if (!schema || typeof schema !== 'object') {
+  if (!isPlainRecord(schema)) {
     return { type: 'object', properties: {} };
   }
-  const out: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(schema)) {
-    if (
-      key === '$schema' ||
-      key === 'additionalProperties' ||
-      key === '$id' ||
-      key === 'default'
-    ) {
-      continue;
-    }
-    if (key === 'properties' && val && typeof val === 'object' && !Array.isArray(val)) {
-      const cleanedProps: Record<string, unknown> = {};
-      for (const [pk, pv] of Object.entries(val as Record<string, unknown>)) {
-        cleanedProps[pk] =
-          pv && typeof pv === 'object' && !Array.isArray(pv)
-            ? sanitizeGeminiSchema(pv as Record<string, unknown>)
-            : pv;
-      }
-      out.properties = cleanedProps;
-      continue;
-    }
-    if (key === 'items' && val && typeof val === 'object' && !Array.isArray(val)) {
-      out.items = sanitizeGeminiSchema(val as Record<string, unknown>);
-      continue;
-    }
-    out[key] = val;
-  }
-  if (!out.type && out.properties) {
-    out.type = 'object';
-  }
-  return out;
+  return sanitizeGeminiSchemaNode(schema, schema, new Set()).schema;
 }
 
 async function parseErrorResponse(res: Response, label: string): Promise<Error> {
@@ -1273,11 +1532,20 @@ export class CloudClient {
     if (req.tools && req.tools.length > 0) {
       body.tools = [
         {
-          functionDeclarations: req.tools.map((t: OllamaToolDef) => ({
-            name: t.function.name,
-            description: t.function.description,
-            parameters: sanitizeGeminiSchema(t.function.parameters),
-          })),
+          functionDeclarations: req.tools.map((t: OllamaToolDef) => {
+            const parameters = sanitizeGeminiSchema(t.function.parameters);
+            const hasProps =
+              isPlainRecord(parameters.properties) &&
+              Object.keys(parameters.properties).length > 0;
+            const decl: Record<string, unknown> = {
+              name: t.function.name,
+              description: t.function.description,
+            };
+            if (parameters.type !== 'object' || hasProps || parameters.anyOf) {
+              decl.parameters = parameters;
+            }
+            return decl;
+          }),
         },
       ];
     }
