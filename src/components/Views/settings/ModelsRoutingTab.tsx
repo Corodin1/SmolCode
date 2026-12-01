@@ -87,6 +87,12 @@ const PROVIDER_CARDS: Array<{
     defaultUrl: 'https://api.mistral.ai/v1',
   },
   {
+    id: 'nvidia',
+    label: 'NVIDIA NIM',
+    subtitle: 'integrate.api.nvidia.com',
+    defaultUrl: 'https://integrate.api.nvidia.com/v1',
+  },
+  {
     id: 'openai',
     label: 'OpenAI',
     subtitle: 'GPT / o-series API',
@@ -173,6 +179,7 @@ export function ModelsRoutingTab({
     deepseek: '',
     gemini: '',
     mistral: '',
+    nvidia: '',
     openai: '',
     openrouter: '',
   });

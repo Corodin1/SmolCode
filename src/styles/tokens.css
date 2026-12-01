@@ -784,10 +784,10 @@
   --modal-blur: 6px;
   --bg-sidebar-acrylic: color-mix(in srgb, var(--bg-sidebar) 72%, transparent);
   --bg-canvas-acrylic: color-mix(in srgb, var(--bg-canvas) 90%, transparent);
-  --bg-titlebar-glass: color-mix(in srgb, var(--bg-sidebar) 68%, var(--accent-brand) 4%);
-  --bg-composer-glass: color-mix(in srgb, var(--bg-composer) 72%, var(--accent-brand) 6%);
-  --bg-popover-glass: color-mix(in srgb, var(--bg-elevated) 78%, var(--accent-brand) 5%);
-  --bg-pill-glass: color-mix(in srgb, var(--bg-elevated) 70%, var(--accent-brand) 7%);
+  --bg-titlebar-glass: color-mix(in srgb, var(--bg-sidebar) 76%, transparent);
+  --bg-composer-glass: color-mix(in srgb, var(--bg-composer) 88%, transparent);
+  --bg-popover-glass: color-mix(in srgb, var(--bg-elevated) 84%, transparent);
+  --bg-pill-glass: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
   --glass-border-specular: color-mix(in srgb, var(--border-strong) 62%, var(--surface-sheen));
 }
 
@@ -821,10 +821,10 @@
   --modal-blur: 10px;
   --bg-sidebar-acrylic: color-mix(in srgb, var(--bg-sidebar) 62%, transparent);
   --bg-canvas-acrylic: color-mix(in srgb, var(--bg-canvas) 84%, transparent);
-  --bg-titlebar-glass: color-mix(in srgb, var(--bg-sidebar) 56%, var(--accent-brand) 6%);
-  --bg-composer-glass: color-mix(in srgb, var(--bg-composer) 60%, var(--accent-brand) 8%);
-  --bg-popover-glass: color-mix(in srgb, var(--bg-elevated) 68%, var(--accent-brand) 7%);
-  --bg-pill-glass: color-mix(in srgb, var(--bg-elevated) 58%, var(--accent-brand) 9%);
+  --bg-titlebar-glass: color-mix(in srgb, var(--bg-sidebar) 68%, transparent);
+  --bg-composer-glass: color-mix(in srgb, var(--bg-composer) 78%, transparent);
+  --bg-popover-glass: color-mix(in srgb, var(--bg-elevated) 76%, transparent);
+  --bg-pill-glass: color-mix(in srgb, var(--bg-elevated) 68%, transparent);
   --glass-border-specular: color-mix(in srgb, var(--border-strong) 70%, rgba(255, 255, 255, 0.24));
 }
 
@@ -877,7 +877,7 @@
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
-  --radius-composer: 14px;
+  --radius-composer: 22px;
   --chat-max-width: 860px;
   --composer-dock-height: 136px;
   --titlebar-height: 38px;

@@ -38,6 +38,7 @@ import type {
 } from '../../shared/types';
 import { playCompletionChime } from '../../utils/audio-notify';
 import { KEYBOARD_SHORTCUTS } from '../Modals/ShortcutsModal';
+import { CustomThemeEditor } from './settings/CustomThemeEditor';
 import { ModelsRoutingTab } from './settings/ModelsRoutingTab';
 
 interface SettingsViewProps {
@@ -431,6 +432,7 @@ export function SettingsView({
                             void applySettings({
                               theme: mode,
                               ...(nextPreset ? { themePreset: nextPreset } : {}),
+                              ...(draft.activeCustomThemeId ? { activeCustomThemeId: null } : {}),
                             });
                           }}
                           style={{
@@ -451,6 +453,28 @@ export function SettingsView({
                     })}
                   </div>
                 </div>
+
+                <CustomThemeEditor
+                  customThemes={draft.customThemes ?? []}
+                  activeCustomThemeId={draft.activeCustomThemeId ?? null}
+                  activePresetId={draft.themePreset ?? 'obsidian'}
+                  onActivateCustomTheme={async (ct) => {
+                    await applySettings({
+                      activeCustomThemeId: ct.id,
+                      theme: ct.base,
+                    });
+                  }}
+                  onSaveCustomThemes={async (themes, activateId) => {
+                    const target = activateId
+                      ? themes.find((t) => t.id === activateId)
+                      : undefined;
+                    await applySettings({
+                      customThemes: themes,
+                      ...(activateId !== undefined ? { activeCustomThemeId: activateId } : {}),
+                      ...(target ? { theme: target.base } : {}),
+                    });
+                  }}
+                />
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -479,7 +503,8 @@ export function SettingsView({
                         </span>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 9 }}>
                           {groupPresets.map((preset) => {
-                            const active = draft.themePreset === preset.id;
+                            const active =
+                              !draft.activeCustomThemeId && draft.themePreset === preset.id;
                             const accentMeta =
                               ACCENT_SWATCHES.find((a) => a.id === preset.defaultAccent) ??
                               ACCENT_SWATCHES[1];
@@ -497,6 +522,9 @@ export function SettingsView({
                                   void applySettings({
                                     themePreset: preset.id,
                                     theme: preset.base,
+                                    ...(draft.activeCustomThemeId
+                                      ? { activeCustomThemeId: null }
+                                      : {}),
                                   })
                                 }
                                 style={{

@@ -1,7 +1,7 @@
 import { app, BrowserWindow, nativeTheme, shell } from 'electron';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { resolveWindowMaterial } from '../src/shared/theme-presets';
+import { resolveActiveCustomTheme, resolveWindowMaterial } from '../src/shared/theme-presets';
 import { AutomationRunner } from './agent/automation-runner';
 import { AgentOrchestrator } from './agent/orchestrator';
 import { TreeSitterService } from './intel/tree-sitter-service';
@@ -33,13 +33,18 @@ function resolveAppIcon(): string | undefined {
 
 function createWindow(): void {
   const settings = store?.getSettings();
-  const themePref = settings?.theme ?? 'dark';
+  const activeCustomTheme = resolveActiveCustomTheme(
+    settings?.activeCustomThemeId,
+    settings?.customThemes,
+  );
+  const themePref = activeCustomTheme ? activeCustomTheme.base : (settings?.theme ?? 'dark');
   nativeTheme.themeSource = themePref;
   const windowMat = resolveWindowMaterial(
     themePref,
     settings?.themePreset ?? 'obsidian',
     settings?.glassIntensity ?? 'subtle',
     nativeTheme.shouldUseDarkColors,
+    activeCustomTheme,
   );
   const iconPath = resolveAppIcon();
 

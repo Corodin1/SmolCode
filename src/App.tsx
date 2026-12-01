@@ -307,6 +307,7 @@ export function App() {
       run: () =>
         void ws.updateSettings({
           theme: ws.resolvedTheme === 'dark' ? 'light' : 'dark',
+          ...(ws.settings.activeCustomThemeId ? { activeCustomThemeId: null } : {}),
         }),
     },
     {
@@ -350,6 +351,7 @@ export function App() {
         onToggleTheme={() =>
           void ws.updateSettings({
             theme: ws.resolvedTheme === 'dark' ? 'light' : 'dark',
+            ...(ws.settings.activeCustomThemeId ? { activeCustomThemeId: null } : {}),
           })
         }
         onToggleMiniWindow={() => void ws.toggleMiniMode()}

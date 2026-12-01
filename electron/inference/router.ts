@@ -23,6 +23,7 @@ const CLOUD_PROVIDERS: CloudProvider[] = [
   'deepseek',
   'gemini',
   'mistral',
+  'nvidia',
   'openai',
   'openrouter',
 ];
@@ -262,13 +263,21 @@ export class InferenceRouter {
                 ? lower.includes('reasoner') || lower.includes('r1') || lower.includes('v4')
                 : provider === 'mistral'
                   ? /magistral|reasoning/i.test(lower)
-                  : /^(o1|o3|o4|gpt-5|gpt-6)/i.test(lower),
+                  : provider === 'nvidia'
+                    ? /(deepseek-r1|deepseek-v3\.2|qwq|qwen3|kimi|thinking|reasoning|nemotron.*(?:ultra|super)|gpt-oss)/i.test(
+                        lower,
+                      )
+                    : /^(o1|o3|o4|gpt-5|gpt-6)/i.test(lower),
         vision:
           provider === 'anthropic' ||
           provider === 'gemini' ||
           provider === 'openrouter' ||
           (provider === 'mistral' &&
             /(pixtral|mistral-large|mistral-medium|mistral-small|magistral|ministral)/i.test(lower)) ||
+          (provider === 'nvidia' &&
+            /(vision|vl|neva|vila|pixtral|llama-3\.2.*vision|llama-4|nemotron.*vl|gemma-3)/i.test(
+              lower,
+            )) ||
           (provider === 'openai' && /(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|vision)/i.test(lower)),
       },
       contextLength: inferCloudContextLength(provider, modelName),

@@ -6,7 +6,11 @@ import { Composer } from '../../src/components/Composer/Composer';
 import { ComposerBar } from '../../src/components/Composer/ComposerBar';
 import { EffortSlider } from '../../src/components/Composer/EffortSlider';
 import { FrostedSurface } from '../../src/components/Common/FrostedSurface';
-import { resolveWindowMaterial } from '../../src/shared/theme-presets';
+import {
+  THEME_PRESETS,
+  deriveCustomThemeVariables,
+  resolveWindowMaterial,
+} from '../../src/shared/theme-presets';
 import { CommandPalette } from '../../src/components/Modals/CommandPalette';
 import { UndoConfirmModal } from '../../src/components/Modals/UndoConfirmModal';
 import { ActivityTimeline } from '../../src/components/Thread/ActivityTimeline';
@@ -24,7 +28,6 @@ import { Titlebar } from '../../src/components/Titlebar';
 import { DEFAULT_MCP_SERVERS, toDefaultServerConfig } from '../../electron/mcp/default-mcps';
 import { SwarmMissionControl } from '../../src/components/Swarm/SwarmMissionControl';
 import { SwarmSummaryCard } from '../../src/components/Swarm/SwarmSummaryCard';
-import { THEME_PRESETS } from '../../src/shared/theme-presets';
 import { DEFAULT_APP_SETTINGS } from '../../src/state/defaults';
 import type { OllamaModelInfo, SwarmSession, ThreadRecord, TurnRecord } from '../../src/shared/types';
 
@@ -1156,14 +1159,25 @@ describe('SmolCode UI components', () => {
     expect(container.querySelectorAll('.codex-effort-spark').length).toBe(10);
   });
 
-  it('defaults frosted glass to subtle and shows the fast helper pill in ComposerBar', () => {
+  it('defaults frosted glass to subtle and organizes Fast Scout inside unified Model popover', () => {
     expect(DEFAULT_APP_SETTINGS.glassIntensity).toBe('subtle');
     expect(DEFAULT_APP_SETTINGS.showAdvancedDualModel).toBe(true);
+    const onUpdate = vi.fn();
 
     render(
       <ComposerBar
         thread={SAMPLE_THREAD}
-        models={SAMPLE_MODELS}
+        models={[
+          ...SAMPLE_MODELS,
+          {
+            name: 'qwen3:1.7b',
+            sizeBytes: 1200000000,
+            parameterSize: '1.7B',
+            quantizationLevel: 'Q4_K_M',
+            capabilities: { tools: true, thinking: false, vision: false },
+            contextLength: 32768,
+          },
+        ]}
         vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
         latestTelemetry={null}
         showAdvancedDualModel={DEFAULT_APP_SETTINGS.showAdvancedDualModel}
@@ -1180,13 +1194,18 @@ describe('SmolCode UI components', () => {
         onAttachFiles={vi.fn()}
         onOpenSkills={vi.fn()}
         onCompactThread={vi.fn()}
-        onUpdateThread={vi.fn()}
+        onUpdateThread={onUpdate}
         onSend={vi.fn()}
         onStop={vi.fn()}
       />,
     );
 
-    expect(screen.getByTitle(/Fast Scout Model: qwen3:1\.7b/i)).toBeInTheDocument();
+    // Fast Scout is no longer a separate pill on the bar, but indicated on Model trigger & selectable inside popover
+    expect(screen.getByLabelText(/Fast Scout: qwen3:1\.7b/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle(/^Model:/i));
+    fireEvent.click(screen.getByRole('tab', { name: /Fast Scout/i }));
+    fireEvent.click(screen.getByText('llama3.3:70b'));
+    expect(onUpdate).toHaveBeenCalledWith({ fastModel: 'llama3.3:70b' });
   });
 
   it('preserves measured turn offsets without overlapping when generating images in an existing chat', async () => {
@@ -1483,6 +1502,11 @@ describe('SmolCode UI components', () => {
       fireEvent.click(screen.getByRole('button', { name: /Mistral AI/i }));
     });
     expect(onSaveSettings).toHaveBeenCalledWith({ inferenceProvider: 'mistral' });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /NVIDIA NIM/i }));
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ inferenceProvider: 'nvidia' });
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Gemini/i }));
@@ -2050,7 +2074,7 @@ describe('SmolCode UI components', () => {
     }
   });
 
-  it('renders Thinking toggle pill with Brain icon, respects model defaults/capability, and updates thinkingEnabled', () => {
+  it('organizes Thinking switch and Permissions inside Run Controls popover and respects model capability', () => {
     const onUpdate = vi.fn();
     const { rerender } = render(
       <ComposerBar
@@ -2078,19 +2102,25 @@ describe('SmolCode UI components', () => {
       />,
     );
 
-    // qwen3.5:9b (<=9.5B) defaults Thinking OFF when thinkingEnabled is unset
-    const thinkBtn = screen.getByRole('button', { name: 'Toggle Thinking mode' });
-    expect(thinkBtn).toHaveTextContent('Thinking');
-    expect(thinkBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(thinkBtn).not.toBeDisabled();
+    // Open unified Run Controls popover
+    fireEvent.click(screen.getByTitle(/Reasoning Effort: Medium/i));
 
-    fireEvent.click(thinkBtn);
+    // qwen3.5:9b (<=9.5B) defaults Thinking OFF when thinkingEnabled is unset
+    const thinkSwitch = screen.getByRole('switch', { name: 'Toggle Thinking mode' });
+    expect(thinkSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(thinkSwitch).not.toBeDisabled();
+
+    fireEvent.click(thinkSwitch);
     expect(onUpdate).toHaveBeenCalledWith({ thinkingEnabled: true });
 
-    // Explicit thinkingEnabled: true turns the pill ON
+    // Permissions segmented control inside Run Controls
+    fireEvent.click(screen.getByRole('radio', { name: 'Read-only' }));
+    expect(onUpdate).toHaveBeenCalledWith({ approvalPolicy: 'read-only' });
+
+    // Explicit thinkingEnabled: true turns the switch ON and shows Brain indicator on trigger
     rerender(
       <ComposerBar
-        thread={{ ...SAMPLE_THREAD, thinkingEnabled: true }}
+        thread={{ ...SAMPLE_THREAD, thinkingEnabled: true, approvalPolicy: 'read-only' }}
         models={SAMPLE_MODELS}
         vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
         latestTelemetry={null}
@@ -2113,12 +2143,14 @@ describe('SmolCode UI components', () => {
         onStop={vi.fn()}
       />,
     );
-    expect(screen.getByRole('button', { name: 'Toggle Thinking mode' })).toHaveAttribute(
-      'aria-pressed',
+    expect(screen.getByLabelText('Thinking enabled')).toBeInTheDocument();
+    expect(screen.getByLabelText('Permissions: Read-only')).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'Toggle Thinking mode' })).toHaveAttribute(
+      'aria-checked',
       'true',
     );
 
-    // Non-thinking model (llama3.3:70b capabilities.thinking=false) disables the pill
+    // Non-thinking model (llama3.3:70b capabilities.thinking=false) disables the switch
     rerender(
       <ComposerBar
         thread={{ ...SAMPLE_THREAD, mainModel: 'llama3.3:70b', thinkingEnabled: true }}
@@ -2144,8 +2176,58 @@ describe('SmolCode UI components', () => {
         onStop={vi.fn()}
       />,
     );
-    const disabledBtn = screen.getByRole('button', { name: 'Toggle Thinking mode' });
-    expect(disabledBtn).toBeDisabled();
-    expect(disabledBtn).toHaveAttribute('aria-pressed', 'false');
+    const disabledSwitch = screen.getByRole('switch', { name: 'Toggle Thinking mode' });
+    expect(disabledSwitch).toBeDisabled();
+    expect(disabledSwitch).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('supports creating, applying, deriving CSS tokens, and deleting custom themes', async () => {
+    const onSaveSettings = vi.fn().mockResolvedValue(undefined);
+    render(
+      <SettingsView
+        tab="appearance"
+        onChangeTab={vi.fn()}
+        settings={DEFAULT_APP_SETTINGS}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        onBack={vi.fn()}
+        onSaveSettings={onSaveSettings}
+        onRefreshModels={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Create theme/i }));
+    const nameInput = screen.getByLabelText('Custom theme name');
+    fireEvent.change(nameInput, { target: { value: 'Cyber Mint' } });
+    fireEvent.change(screen.getByLabelText('Canvas hex'), { target: { value: '#0a1210' } });
+    fireEvent.change(screen.getByLabelText('Accent hex'), { target: { value: '#10b981' } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Create & Apply/i }));
+    });
+
+    const saveCall = onSaveSettings.mock.calls.at(-1)?.[0];
+    expect(saveCall.customThemes).toHaveLength(1);
+    expect(saveCall.customThemes[0].name).toBe('Cyber Mint');
+    expect(saveCall.customThemes[0].colors.canvasBg).toBe('#0a1210');
+    expect(saveCall.customThemes[0].colors.accentBrand).toBe('#10b981');
+    expect(saveCall.activeCustomThemeId).toBe(saveCall.customThemes[0].id);
+
+    const derived = deriveCustomThemeVariables(saveCall.customThemes[0]);
+    expect(derived['--bg-canvas']).toBe('#0a1210');
+    expect(derived['--accent-brand']).toBe('#10b981');
+
+    const mat = resolveWindowMaterial('dark', 'obsidian', 'off', true, saveCall.customThemes[0]);
+    expect(mat.backgroundColor).toBe('#0a1210');
+
+    // Delete the newly created custom theme
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Delete theme Cyber Mint' }));
+    });
+    const deleteCall = onSaveSettings.mock.calls.at(-1)?.[0];
+    expect(deleteCall.customThemes).toHaveLength(0);
+    expect(deleteCall.activeCustomThemeId).toBeNull();
   });
 });

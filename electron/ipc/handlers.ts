@@ -1,7 +1,7 @@
 import { clipboard, ClipboardItem, dialog, ipcMain, nativeImage, nativeTheme, Notification, shell, type BrowserWindow, type Rectangle } from 'electron';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, relative, resolve } from 'node:path';
-import { resolveWindowMaterial } from '../../src/shared/theme-presets';
+import { resolveActiveCustomTheme, resolveWindowMaterial } from '../../src/shared/theme-presets';
 import { resolveInsideWorkdir } from '../tools/fs-tools';
 import { openTargetInEditor } from '../tools/open-in-editor';
 import {
@@ -108,15 +108,22 @@ export function registerIpcHandlers(deps: {
     if (
       patch.theme !== undefined ||
       patch.themePreset !== undefined ||
-      patch.glassIntensity !== undefined
+      patch.glassIntensity !== undefined ||
+      patch.activeCustomThemeId !== undefined ||
+      patch.customThemes !== undefined
     ) {
       const win = getWindow();
-      nativeTheme.themeSource = next.theme;
+      const activeCustomTheme = resolveActiveCustomTheme(
+        next.activeCustomThemeId,
+        next.customThemes,
+      );
+      nativeTheme.themeSource = activeCustomTheme ? activeCustomTheme.base : next.theme;
       const windowMat = resolveWindowMaterial(
         next.theme,
         next.themePreset,
         next.glassIntensity,
         nativeTheme.shouldUseDarkColors,
+        activeCustomTheme,
       );
       if (process.platform === 'win32') {
         win?.setBackgroundMaterial?.(windowMat.useAcrylic ? 'acrylic' : 'none');

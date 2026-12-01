@@ -20,6 +20,7 @@ export const DEFAULT_CLOUD_BASE_URLS: Record<CloudProvider, string> = {
   deepseek: 'https://api.deepseek.com',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
   mistral: 'https://api.mistral.ai/v1',
+  nvidia: 'https://integrate.api.nvidia.com/v1',
   openrouter: 'https://openrouter.ai/api/v1',
 };
 
@@ -126,6 +127,13 @@ export function inferCloudContextLength(
     return 131_072;
   }
 
+  if (provider === 'nvidia') {
+    if (/llama-4|kimi-k(?:2\.5|3)/i.test(lower)) {
+      return 256_000;
+    }
+    return 131_072;
+  }
+
   // OpenAI & OpenRouter fallback heuristics
   if (/gpt-(?:5\.5|5\.6|6)|gpt-4\.1/i.test(lower)) return 1_000_000;
   if (/gpt-5/i.test(lower)) return 400_000;
@@ -138,7 +146,7 @@ function isOpenAiReasoningModel(modelId: string): boolean {
 }
 
 function isNonChatModelId(id: string): boolean {
-  return /(embedding|-embed|mistral-ocr|voxtral|whisper|tts|dall-e|moderation|realtime|audio|transcribe|sora|babbage|davinci|gpt-image|chatgpt-image|imagen|veo|aqa|robotics)/i.test(
+  return /(embedding|-embed|rerank|nvclip|parakeet|canary|mistral-ocr|voxtral|whisper|tts|dall-e|moderation|realtime|audio|transcribe|sora|babbage|davinci|gpt-image|chatgpt-image|imagen|veo|aqa|robotics)/i.test(
     id,
   );
 }
@@ -172,6 +180,15 @@ function scoreModelOrder(provider: CloudProvider, id: string): number {
     if (lower.includes('mistral-medium')) return 4;
     if (lower.includes('mistral-small')) return 5;
     if (lower.includes('ministral')) return 6;
+    return 8;
+  }
+  if (provider === 'nvidia') {
+    if (lower.includes('kimi')) return 0;
+    if (lower.startsWith('nvidia/') && lower.includes('nemotron')) return 1;
+    if (lower.includes('deepseek')) return 2;
+    if (lower.includes('qwen')) return 3;
+    if (lower.startsWith('meta/llama')) return 4;
+    if (lower.startsWith('mistralai/')) return 5;
     return 8;
   }
   if (provider === 'openrouter') {
@@ -581,6 +598,70 @@ function createStreamWatchdog(
   };
 }
 
+/**
+ * Splits inline `<think>...</think>` spans inside streamed `delta.content` chunks
+ * into separate thinking vs. answer callbacks with minimal buffering.
+ */
+function createThinkTagSplitter(
+  onThinking: (text: string) => void,
+  onContent: (text: string) => void,
+): { push: (chunk: string) => void; flush: () => void } {
+  let inThink = false;
+  let pending = '';
+
+  const trailingTagPrefixLen = (buf: string, tag: string): number => {
+    const maxLen = Math.min(buf.length, tag.length - 1);
+    for (let len = maxLen; len > 0; len--) {
+      if (tag.startsWith(buf.slice(-len))) {
+        return len;
+      }
+    }
+    return 0;
+  };
+
+  const drain = (isEnd: boolean) => {
+    while (pending.length > 0) {
+      const targetTag = inThink ? '</think>' : '<think>';
+      const idx = pending.indexOf(targetTag);
+      if (idx !== -1) {
+        const before = pending.slice(0, idx);
+        if (before) {
+          if (inThink) onThinking(before);
+          else onContent(before);
+        }
+        pending = pending.slice(idx + targetTag.length);
+        inThink = !inThink;
+        continue;
+      }
+      if (isEnd) {
+        if (inThink) onThinking(pending);
+        else onContent(pending);
+        pending = '';
+        break;
+      }
+      const holdLen = trailingTagPrefixLen(pending, targetTag);
+      const emit = pending.slice(0, pending.length - holdLen);
+      if (emit) {
+        if (inThink) onThinking(emit);
+        else onContent(emit);
+      }
+      pending = holdLen > 0 ? pending.slice(-holdLen) : '';
+      break;
+    }
+  };
+
+  return {
+    push: (chunk: string) => {
+      if (!chunk) return;
+      pending += chunk;
+      drain(false);
+    },
+    flush: () => {
+      drain(true);
+    },
+  };
+}
+
 export class CloudClient {
   async listModels(
     provider: CloudProvider,
@@ -677,7 +758,7 @@ export class CloudClient {
       return items;
     }
 
-    // OpenAI, DeepSeek, Mistral, and OpenRouter share /models with Bearer auth
+    // OpenAI, DeepSeek, Mistral, NVIDIA NIM, and OpenRouter share /models with Bearer auth
     const res = await fetch(`${base}/models`, {
       headers: {
         Authorization: `Bearer ${key}`,
@@ -705,9 +786,13 @@ export class CloudClient {
             ? lower.includes('reasoner') || lower.includes('r1') || lower.includes('v4')
             : provider === 'mistral'
               ? /magistral|reasoning/i.test(lower)
-              : provider === 'openrouter'
-                ? /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking)/i.test(lower)
-                : isOpenAiReasoningModel(id);
+              : provider === 'nvidia'
+                ? /(deepseek-r1|deepseek-v3\.2|qwq|qwen3|kimi|thinking|reasoning|nemotron.*(?:ultra|super)|gpt-oss)/i.test(
+                    lower,
+                  )
+                : provider === 'openrouter'
+                  ? /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking)/i.test(lower)
+                  : isOpenAiReasoningModel(id);
         return {
           name: id,
           displayName: id,
@@ -725,6 +810,10 @@ export class CloudClient {
                   /(pixtral|mistral-large|mistral-medium|mistral-small|magistral|ministral)/i.test(
                     lower,
                   ))) ||
+              (provider === 'nvidia' &&
+                /(vision|vl|neva|vila|pixtral|llama-3\.2.*vision|llama-4|nemotron.*vl|gemma-3)/i.test(
+                  lower,
+                )) ||
               (provider === 'openai' &&
                 /(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|vision)/i.test(lower)),
           },
@@ -762,7 +851,7 @@ export class CloudClient {
   }
 
   private async streamOpenAiCompatible(
-    provider: 'openai' | 'deepseek' | 'mistral' | 'openrouter',
+    provider: 'openai' | 'deepseek' | 'mistral' | 'nvidia' | 'openrouter',
     base: string,
     apiKey: string,
     req: OllamaChatRequest,
@@ -795,7 +884,12 @@ export class CloudClient {
       body.thinking = { type: req.think ? 'enabled' : 'disabled' };
     }
 
-    if (provider === 'openai' || provider === 'openrouter' || provider === 'deepseek') {
+    if (
+      provider === 'openai' ||
+      provider === 'openrouter' ||
+      provider === 'deepseek' ||
+      provider === 'nvidia'
+    ) {
       body.stream_options = { include_usage: true };
     }
     if (provider === 'openai' && req.promptCacheKey) {
@@ -837,13 +931,16 @@ export class CloudClient {
           !lowerModel.includes('v4');
         body.max_tokens = isLegacyDeepSeekChat
           ? Math.min(req.options.num_predict, 8192)
-          : req.options.num_predict;
+          : provider === 'nvidia'
+            ? Math.min(req.options.num_predict, 16_384)
+            : req.options.num_predict;
       }
     }
 
+    const idleTimeoutMs = provider === 'nvidia' ? 300_000 : 180_000;
     const watchdog = createStreamWatchdog(
       req.signal,
-      120_000,
+      idleTimeoutMs,
       `${provider} /chat/completions`,
     );
 
@@ -875,11 +972,28 @@ export class CloudClient {
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let sseBuffer = '';
+      let rawBodyBuffer = '';
+      let sawSseData = false;
+      let sawDone = false;
       let content = '';
       let thinking = '';
       let promptEvalCount = 0;
       let evalCount = 0;
       let cachedInputTokens = 0;
+
+      const emitThinking = (delta: string) => {
+        if (!delta) return;
+        if (firstTokenAt === null) firstTokenAt = Date.now();
+        thinking += delta;
+        req.onThinkingDelta?.(delta);
+      };
+      const emitContent = (delta: string) => {
+        if (!delta) return;
+        if (firstTokenAt === null) firstTokenAt = Date.now();
+        content += delta;
+        req.onContentDelta?.(delta);
+      };
+      const thinkSplitter = createThinkTagSplitter(emitThinking, emitContent);
 
       const toolAccum = new Map<
         number,
@@ -887,7 +1001,12 @@ export class CloudClient {
       >();
 
       const handleDataPayload = (payload: string) => {
-        if (!payload || payload === '[DONE]') return;
+        if (!payload) return;
+        sawSseData = true;
+        if (payload === '[DONE]') {
+          sawDone = true;
+          return;
+        }
         let chunk: {
           error?: { message?: string } | string;
           choices?: Array<{
@@ -946,28 +1065,20 @@ export class CloudClient {
 
         const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
         if (reasoningDelta) {
-          if (firstTokenAt === null) firstTokenAt = Date.now();
-          thinking += reasoningDelta;
-          req.onThinkingDelta?.(reasoningDelta);
+          emitThinking(reasoningDelta);
         }
         if (typeof delta.content === 'string' && delta.content) {
-          if (firstTokenAt === null) firstTokenAt = Date.now();
-          content += delta.content;
-          req.onContentDelta?.(delta.content);
+          thinkSplitter.push(delta.content);
         } else if (Array.isArray(delta.content)) {
           for (const part of delta.content) {
             if (part?.type === 'thinking' && Array.isArray(part.thinking)) {
               for (const tp of part.thinking) {
                 if (tp?.text) {
-                  if (firstTokenAt === null) firstTokenAt = Date.now();
-                  thinking += tp.text;
-                  req.onThinkingDelta?.(tp.text);
+                  emitThinking(tp.text);
                 }
               }
             } else if (part?.type === 'text' && part.text) {
-              if (firstTokenAt === null) firstTokenAt = Date.now();
-              content += part.text;
-              req.onContentDelta?.(part.text);
+              thinkSplitter.push(part.text);
             }
           }
         }
@@ -988,28 +1099,102 @@ export class CloudClient {
         }
       };
 
-      while (true) {
+      while (!sawDone) {
         const { value, done } = await reader.read();
         if (done) break;
         watchdog.touch();
-        sseBuffer += decoder.decode(value, { stream: true });
+        const decoded = decoder.decode(value, { stream: true });
+        if (!sawSseData && rawBodyBuffer.length < 262_144) {
+          rawBodyBuffer += decoded;
+        }
+        sseBuffer += decoded;
         let nl = sseBuffer.indexOf('\n');
         while (nl !== -1) {
           const line = sseBuffer.slice(0, nl).trim();
           sseBuffer = sseBuffer.slice(nl + 1);
           if (line.startsWith('data:')) {
             handleDataPayload(line.slice(5).trim());
+            if (sawDone) break;
           }
           nl = sseBuffer.indexOf('\n');
         }
       }
-      sseBuffer += decoder.decode();
-      for (const rem of sseBuffer.split(/\r?\n/)) {
-        const trimmed = rem.trim();
-        if (trimmed.startsWith('data:')) {
-          handleDataPayload(trimmed.slice(5).trim());
+      if (sawDone) {
+        await reader.cancel().catch(() => {});
+      } else {
+        const tailDecoded = decoder.decode();
+        if (!sawSseData && rawBodyBuffer.length < 262_144) {
+          rawBodyBuffer += tailDecoded;
+        }
+        sseBuffer += tailDecoded;
+        for (const rem of sseBuffer.split(/\r?\n/)) {
+          const trimmed = rem.trim();
+          if (trimmed.startsWith('data:')) {
+            handleDataPayload(trimmed.slice(5).trim());
+          }
         }
       }
+
+      if (!sawSseData && rawBodyBuffer.trim().startsWith('{')) {
+        try {
+          const nonStream = JSON.parse(rawBodyBuffer) as {
+            error?: { message?: string } | string;
+            choices?: Array<{
+              message?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+                reasoning?: string | null;
+                tool_calls?: Array<{
+                  id?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+            usage?: {
+              prompt_tokens?: number;
+              completion_tokens?: number;
+              prompt_cache_hit_tokens?: number;
+              prompt_tokens_details?: { cached_tokens?: number };
+            };
+          };
+          if (nonStream.error) {
+            const errMsg =
+              typeof nonStream.error === 'string'
+                ? nonStream.error
+                : nonStream.error.message || JSON.stringify(nonStream.error);
+            throw new Error(`${provider} error: ${errMsg}`);
+          }
+          if (nonStream.usage) {
+            promptEvalCount = nonStream.usage.prompt_tokens ?? promptEvalCount;
+            evalCount = nonStream.usage.completion_tokens ?? evalCount;
+            const hit =
+              nonStream.usage.prompt_cache_hit_tokens ??
+              nonStream.usage.prompt_tokens_details?.cached_tokens;
+            if (typeof hit === 'number') {
+              cachedInputTokens = Math.max(cachedInputTokens, hit);
+            }
+          }
+          const msg = nonStream.choices?.[0]?.message;
+          if (msg) {
+            const r = msg.reasoning_content ?? msg.reasoning;
+            if (r) emitThinking(r);
+            if (msg.content) thinkSplitter.push(msg.content);
+            msg.tool_calls?.forEach((tc, idx) => {
+              toolAccum.set(idx, {
+                id: tc.id || `call_${idx}`,
+                name: tc.function?.name ?? '',
+                rawArgs: tc.function?.arguments ?? '',
+              });
+            });
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message.startsWith(`${provider} error:`)) {
+            throw parseErr;
+          }
+        }
+      }
+
+      thinkSplitter.flush();
 
       const toolCalls: ParsedToolCall[] = [...toolAccum.entries()]
         .sort((a, b) => a[0] - b[0])

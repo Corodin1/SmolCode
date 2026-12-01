@@ -52,6 +52,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'dark',
   themePreset: 'obsidian',
   accentColor: 'blue',
+  customThemes: [],
+  activeCustomThemeId: null,
   uiDensity: 'comfortable',
   fontSize: 'md',
   glassIntensity: 'subtle',

@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { THEME_PRESETS } from '../shared/theme-presets';
+import {
+  CUSTOM_THEME_VAR_KEYS,
+  THEME_PRESETS,
+  deriveCustomThemeVariables,
+  resolveActiveCustomTheme,
+} from '../shared/theme-presets';
 import type {
   AppSettings,
   AutomationRule,
@@ -78,8 +83,14 @@ export function useWorkspaceStore() {
     ? projects.find((p) => p.id === activeThread.projectId) ?? null
     : projects[0] ?? null;
 
-  const resolvedTheme: 'light' | 'dark' =
-    settings.theme === 'system'
+  const activeCustomTheme = resolveActiveCustomTheme(
+    settings.activeCustomThemeId,
+    settings.customThemes,
+  );
+
+  const resolvedTheme: 'light' | 'dark' = activeCustomTheme
+    ? activeCustomTheme.base
+    : settings.theme === 'system'
       ? window.matchMedia?.('(prefers-color-scheme: dark)').matches
         ? 'dark'
         : 'light'
@@ -96,9 +107,22 @@ export function useWorkspaceStore() {
   useEffect(() => {
     const el = document.documentElement;
     const glassMode = settings.glassIntensity ?? 'subtle';
-    const acrylicActive = glassMode !== 'off' && resolvedPreset !== 'high-contrast';
+    const acrylicActive =
+      glassMode !== 'off' && (Boolean(activeCustomTheme) || resolvedPreset !== 'high-contrast');
     el.setAttribute('data-theme', resolvedTheme);
     el.setAttribute('data-preset', resolvedPreset);
+    if (activeCustomTheme) {
+      el.setAttribute('data-custom-theme', activeCustomTheme.id);
+      const vars = deriveCustomThemeVariables(activeCustomTheme);
+      for (const key of CUSTOM_THEME_VAR_KEYS) {
+        el.style.setProperty(key, vars[key]);
+      }
+    } else {
+      el.removeAttribute('data-custom-theme');
+      for (const key of CUSTOM_THEME_VAR_KEYS) {
+        el.style.removeProperty(key);
+      }
+    }
     el.setAttribute('data-accent', settings.accentColor ?? 'blue');
     el.setAttribute('data-density', settings.uiDensity ?? 'comfortable');
     el.setAttribute('data-font-size', settings.fontSize ?? 'md');
@@ -111,6 +135,7 @@ export function useWorkspaceStore() {
     el.setAttribute('data-thinking-display', settings.thinkingDisplay ?? 'auto');
     el.setAttribute('data-show-telemetry', String(settings.showTokenTelemetry !== false));
   }, [
+    activeCustomTheme,
     resolvedTheme,
     resolvedPreset,
     settings.accentColor,

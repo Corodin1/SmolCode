@@ -689,4 +689,164 @@ describe('CloudClient, SecretsManager & InferenceRouter', () => {
 
     store.close();
   });
+
+  it('supports NVIDIA NIM API keys, model discovery filtering, and streaming chat completions', async () => {
+    const client = new CloudClient();
+    let capturedChatBody: Record<string, unknown> = {};
+
+    const nimBase = await startMockServer((url, _m, headers, rawBody) => {
+      expect(headers.authorization).toBe('Bearer nvapi-test-key-5678');
+      if (url === '/models') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            data: [
+              { id: 'nvidia/nv-embedqa-e5-v5' },
+              { id: 'nvidia/llama-3.2-nv-rerankqa-1b-v2' },
+              { id: 'nvidia/parakeet-ctc-1.1b' },
+              { id: 'meta/llama-3.3-70b-instruct' },
+              { id: 'deepseek-ai/deepseek-r1' },
+              { id: 'nvidia/llama-3.1-nemotron-ultra-253b-v1' },
+              { id: 'moonshotai/kimi-k3.1-pro' },
+            ],
+          }),
+        };
+      }
+
+      expect(url).toBe('/chat/completions');
+      capturedChatBody = JSON.parse(rawBody) as Record<string, unknown>;
+      const sse = [
+        `data: ${JSON.stringify({
+          choices: [{ delta: { reasoning_content: 'Tracing NIM call...' } }],
+        })}`,
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: 'Checking file.',
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_nim_1',
+                    function: { name: 'list_dir', arguments: '{"dirPath":"."}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 64, completion_tokens: 18 },
+        })}`,
+        'data: [DONE]',
+      ].join('\n\n');
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: sse,
+      };
+    });
+
+    const store = new SmolCodeStore(':memory:');
+    const secrets = new SecretsManager();
+    const ollama = new OllamaClient('http://127.0.0.1:1');
+    const router = new InferenceRouter(ollama, store, secrets, client);
+
+    const saved = router.setProviderApiKey('nvidia', 'nvapi-test-key-5678');
+    expect(saved.hasKey).toBe(true);
+    expect(saved.maskedHint).toBe('nvap••••5678');
+
+    store.updateSettings({
+      inferenceProvider: 'nvidia',
+      cloudBaseUrls: { nvidia: nimBase },
+    });
+
+    const catalog = await router.listModels('nvidia');
+    expect(catalog.provider).toBe('nvidia');
+    expect(catalog.models.map((m) => m.name)).toEqual([
+      'moonshotai/kimi-k3.1-pro',
+      'nvidia/llama-3.1-nemotron-ultra-253b-v1',
+      'deepseek-ai/deepseek-r1',
+      'meta/llama-3.3-70b-instruct',
+    ]);
+    expect(catalog.models[0].capabilities.thinking).toBe(true);
+    expect(catalog.models[0].contextLength).toBe(256000);
+    expect(catalog.models[1].capabilities.thinking).toBe(true);
+    expect(catalog.models[1].contextLength).toBe(131072);
+    expect(catalog.models[2].capabilities.thinking).toBe(true);
+
+    const resp = await router.chatStream('nvidia', {
+      model: 'nvidia/llama-3.1-nemotron-ultra-253b-v1',
+      options: { num_predict: 65536 },
+      messages: [
+        { role: 'user', content: 'list root' },
+        {
+          role: 'assistant',
+          content: '',
+          reasoning_content: 'Should not be forwarded to NIM',
+          tool_calls: [{ id: 'call_prev', function: { name: 'list_dir', arguments: {} } }],
+        },
+        { role: 'tool', tool_call_id: 'call_prev', content: 'src/' },
+      ],
+    });
+
+    expect(capturedChatBody.max_tokens).toBe(16384);
+    expect(capturedChatBody.stream_options).toEqual({ include_usage: true });
+    const sentMsgs = capturedChatBody.messages as Array<Record<string, unknown>>;
+    expect(sentMsgs[1]).not.toHaveProperty('reasoning_content');
+    expect(resp.thinking).toBe('Tracing NIM call...');
+    expect(resp.content).toBe('Checking file.');
+    expect(resp.toolCalls).toEqual([
+      { id: 'call_nim_1', name: 'list_dir', arguments: { dirPath: '.' } },
+    ]);
+    expect(resp.promptEvalCount).toBe(64);
+    expect(resp.evalCount).toBe(18);
+
+    store.close();
+  });
+
+  it('splits inline <think> tags across chunks and returns immediately on [DONE] even if socket stays open', async () => {
+    const client = new CloudClient();
+    const openSockets: Array<{ end: () => void }> = [];
+
+    const sseServer = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      openSockets.push(res);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<thi' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'nk>Deep plan' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ning</thi' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'nk>Final answer.' } }] })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      // Intentionally do NOT call res.end() to verify [DONE] does not stall waiting for EOF
+    });
+    await new Promise<void>((resolve) => sseServer.listen(0, '127.0.0.1', () => resolve()));
+    servers.push(sseServer);
+    const addr = sseServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind server');
+
+    let streamedThinking = '';
+    let streamedContent = '';
+    try {
+      const resp = await client.chatStream(
+        'nvidia',
+        'nvapi-test',
+        {
+          model: 'moonshotai/kimi-k3.1-pro',
+          messages: [{ role: 'user', content: 'hi' }],
+          onThinkingDelta: (d) => {
+            streamedThinking += d;
+          },
+          onContentDelta: (d) => {
+            streamedContent += d;
+          },
+        },
+        { baseUrl: `http://127.0.0.1:${addr.port}` },
+      );
+
+      expect(streamedThinking).toBe('Deep planning');
+      expect(streamedContent).toBe('Final answer.');
+      expect(resp.thinking).toBe('Deep planning');
+      expect(resp.content).toBe('Final answer.');
+    } finally {
+      for (const s of openSockets) s.end();
+    }
+  });
 });

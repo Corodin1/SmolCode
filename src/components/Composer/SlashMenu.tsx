@@ -34,7 +34,7 @@ export function SlashMenu({ items, selectedIdx, onSelect }: SlashMenuProps) {
   return (
     <FrostedSurface
       variant="popover"
-      cornerRadius={11}
+      cornerRadius={14}
       className="codex-popover"
       role="listbox"
       aria-label="Slash commands and skills"

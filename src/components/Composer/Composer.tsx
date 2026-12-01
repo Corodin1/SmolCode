@@ -150,6 +150,14 @@ export function Composer({
   };
 
   useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(200, Math.max(40, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [text]);
+
+  useEffect(() => {
     clearDraftSyncTimer();
     draftTimerRef.current = setTimeout(() => {
       draftTimerRef.current = null;
@@ -416,7 +424,7 @@ export function Composer({
         {suggestions.length > 0 && (
           <FrostedSurface
             variant="popover"
-            cornerRadius={11}
+            cornerRadius={14}
             className="codex-popover"
             role="listbox"
             aria-label="File and symbol suggestions"
@@ -548,7 +556,7 @@ export function Composer({
 
         <FrostedSurface
           variant="composer"
-          cornerRadius={14}
+          cornerRadius={22}
           className="codex-composer-shell"
         >
           {isBusy && (
@@ -556,7 +564,7 @@ export function Composer({
               role="status"
               aria-atomic="true"
               style={{
-                padding: '6px 14px',
+                padding: '7px 18px',
                 borderBottom: '1px solid var(--border-subtle)',
                 fontSize: 11.5,
                 color: 'var(--text-secondary)',
@@ -586,7 +594,7 @@ export function Composer({
                 display: 'flex',
                 flexWrap: 'wrap',
                 gap: 6,
-                padding: '10px 14px 0',
+                padding: '11px 16px 0',
               }}
             >
               {chips.map((c) => {
@@ -654,15 +662,16 @@ export function Composer({
                   : 'Ask SmolCode anything, @ to add files, / for skills or commands'
             }
             aria-label="Prompt composer"
-            rows={2}
+            rows={1}
             style={{
               width: '100%',
               resize: 'none',
               border: 'none',
               background: 'transparent',
-              padding: '13px 15px 6px',
+              padding: '13px 18px 6px',
               fontSize: 14,
               lineHeight: 1.5,
+              minHeight: 40,
               maxHeight: 200,
               outline: 'none',
             }}

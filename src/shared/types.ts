@@ -13,6 +13,7 @@ export type CloudProvider =
   | 'deepseek'
   | 'gemini'
   | 'mistral'
+  | 'nvidia'
   | 'openai'
   | 'openrouter';
 
@@ -74,6 +75,25 @@ export type AccentColor =
   | 'rose'
   | 'cyan'
   | 'coral';
+
+export interface CustomThemeColors {
+  sidebarBg: string;
+  canvasBg: string;
+  elevatedBg: string;
+  composerBg?: string;
+  textPrimary: string;
+  accentBrand: string;
+  borderColor?: string;
+}
+
+export interface CustomThemeDefinition {
+  id: string;
+  name: string;
+  base: 'dark' | 'light';
+  colors: CustomThemeColors;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export type CodeFontFamily = 'jetbrains' | 'cascadia' | 'fira' | 'sf-mono' | 'system';
 
@@ -612,6 +632,8 @@ export interface AppSettings {
   theme: ThemeMode;
   themePreset: ThemePreset;
   accentColor: AccentColor;
+  customThemes?: CustomThemeDefinition[];
+  activeCustomThemeId?: string | null;
   uiDensity: UiDensity;
   fontSize: FontSizeScale;
   glassIntensity: GlassIntensity;

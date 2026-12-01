@@ -591,7 +591,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .codex-effort-thumb-mover,
-  .codex-effort-fill {
+  .codex-effort-fill,
+  .ag-switch-thumb {
     transition-duration: 90ms;
   }
   .codex-effort-ultra-sheen,
@@ -621,7 +622,8 @@
 }
 
 [data-reduce-motion='true'] .codex-effort-thumb-mover,
-[data-reduce-motion='true'] .codex-effort-fill {
+[data-reduce-motion='true'] .codex-effort-fill,
+[data-reduce-motion='true'] .ag-switch-thumb {
   transition-duration: 70ms;
 }
 

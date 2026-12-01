@@ -1,4 +1,10 @@
-import type { AccentColor, GlassIntensity, ThemeMode, ThemePreset } from './types';
+import type {
+  AccentColor,
+  CustomThemeDefinition,
+  GlassIntensity,
+  ThemeMode,
+  ThemePreset,
+} from './types';
 
 export interface ThemePresetMeta {
   id: ThemePreset;
@@ -265,11 +271,229 @@ export const ACCENT_SWATCHES: Array<{
   { id: 'rose', label: 'Rose', swatchDark: '#fb7185', swatchLight: '#e11d48' },
 ];
 
+export function normalizeHex(input: string, fallback = '#000000'): string {
+  const raw = input.trim();
+  const match3 = /^#([0-9a-f]{3})$/i.exec(raw);
+  if (match3) {
+    const [r, g, b] = match3[1].split('');
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  const match6 = /^#([0-9a-f]{6})$/i.exec(raw);
+  if (match6) {
+    return `#${match6[1]}`.toLowerCase();
+  }
+  return fallback;
+}
+
+export function hexToRgb(hex: string): { r: number; g: number; b: number } {
+  const norm = normalizeHex(hex, '#000000').slice(1);
+  return {
+    r: parseInt(norm.slice(0, 2), 16),
+    g: parseInt(norm.slice(2, 4), 16),
+    b: parseInt(norm.slice(4, 6), 16),
+  };
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  const clamp = (n: number) => Math.max(0, Math.min(255, Math.round(n)));
+  return (
+    '#' +
+    [clamp(r), clamp(g), clamp(b)]
+      .map((n) => n.toString(16).padStart(2, '0'))
+      .join('')
+  );
+}
+
+export function mixHex(hexA: string, hexB: string, weightA: number): string {
+  const w = Math.max(0, Math.min(1, weightA));
+  const a = hexToRgb(hexA);
+  const b = hexToRgb(hexB);
+  return rgbToHex(
+    a.r * w + b.r * (1 - w),
+    a.g * w + b.g * (1 - w),
+    a.b * w + b.b * (1 - w),
+  );
+}
+
+export function rgbaFromHex(hex: string, alpha: number): string {
+  const { r, g, b } = hexToRgb(hex);
+  const clamped = Math.max(0, Math.min(1, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${Number(clamped.toFixed(3))})`;
+}
+
+function relativeLuminance(hex: string): number {
+  const { r, g, b } = hexToRgb(hex);
+  const chan = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * chan(r) + 0.7152 * chan(g) + 0.0722 * chan(b);
+}
+
+export function contrastRatio(fgHex: string, bgHex: string): number {
+  const l1 = relativeLuminance(fgHex);
+  const l2 = relativeLuminance(bgHex);
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+export function pickReadableForeground(bgHex: string): string {
+  const whiteContrast = contrastRatio('#ffffff', bgHex);
+  const darkContrast = contrastRatio('#0e0e10', bgHex);
+  return whiteContrast >= darkContrast ? '#ffffff' : '#0e0e10';
+}
+
+export function presetToCustomColors(preset: ThemePresetMeta): CustomThemeDefinition['colors'] {
+  const accentMeta =
+    ACCENT_SWATCHES.find((a) => a.id === preset.defaultAccent) ?? ACCENT_SWATCHES[1];
+  const accentBrand = preset.base === 'light' ? accentMeta.swatchLight : accentMeta.swatchDark;
+  const borderColor =
+    preset.base === 'light'
+      ? mixHex(preset.canvasBg, preset.symbolColor, 0.82)
+      : mixHex(preset.canvasBg, preset.symbolColor, 0.84);
+  return {
+    sidebarBg: preset.sidebarBg,
+    canvasBg: preset.canvasBg,
+    elevatedBg: preset.elevatedBg,
+    composerBg:
+      preset.base === 'light'
+        ? preset.elevatedBg
+        : mixHex(preset.elevatedBg, preset.canvasBg, 0.72),
+    textPrimary: preset.symbolColor,
+    accentBrand,
+    borderColor,
+  };
+}
+
+export const CUSTOM_THEME_VAR_KEYS = [
+  '--bg-sidebar',
+  '--bg-canvas',
+  '--bg-elevated',
+  '--bg-surface',
+  '--bg-surface-hover',
+  '--bg-surface-active',
+  '--bg-composer',
+  '--bg-scrim',
+  '--border-subtle',
+  '--border-default',
+  '--border-strong',
+  '--text-primary',
+  '--text-secondary',
+  '--text-muted',
+  '--text-inverted',
+  '--accent-brand',
+  '--accent-brand-soft',
+  '--accent-primary',
+  '--accent-primary-fg',
+  '--focus-ring',
+  '--surface-sheen',
+  '--hero-glow-alpha',
+  '--shadow-popover',
+  '--shadow-composer',
+  '--bloom-primary',
+  '--bloom-brand',
+  '--bloom-brand-soft',
+] as const;
+
+export function deriveCustomThemeVariables(
+  theme: CustomThemeDefinition,
+): Record<(typeof CUSTOM_THEME_VAR_KEYS)[number], string> {
+  const isLight = theme.base === 'light';
+  const sidebarBg = normalizeHex(theme.colors.sidebarBg, isLight ? '#f7f7f8' : '#0e0e10');
+  const canvasBg = normalizeHex(theme.colors.canvasBg, isLight ? '#ffffff' : '#141417');
+  const elevatedBg = normalizeHex(theme.colors.elevatedBg, isLight ? '#ffffff' : '#19191d');
+  const composerBg = normalizeHex(
+    theme.colors.composerBg ?? '',
+    isLight ? elevatedBg : mixHex(elevatedBg, canvasBg, 0.78),
+  );
+  const textPrimary = normalizeHex(theme.colors.textPrimary, isLight ? '#111216' : '#f5f5f7');
+  const accentBrand = normalizeHex(theme.colors.accentBrand, isLight ? '#2563eb' : '#60a5fa');
+  const baseBorder = normalizeHex(
+    theme.colors.borderColor ?? '',
+    mixHex(canvasBg, textPrimary, isLight ? 0.82 : 0.84),
+  );
+
+  const surfaceBg = isLight
+    ? mixHex(canvasBg, textPrimary, 0.94)
+    : mixHex(elevatedBg, textPrimary, 0.94);
+  const surfaceHover = isLight
+    ? mixHex(canvasBg, textPrimary, 0.9)
+    : mixHex(elevatedBg, textPrimary, 0.89);
+  const surfaceActive = isLight
+    ? mixHex(canvasBg, textPrimary, 0.85)
+    : mixHex(elevatedBg, textPrimary, 0.83);
+
+  const borderSubtle = mixHex(canvasBg, baseBorder, 0.38);
+  const borderDefault = baseBorder;
+  const borderStrong = mixHex(baseBorder, textPrimary, 0.24);
+
+  const textSecondary = mixHex(textPrimary, canvasBg, 0.72);
+  const textMuted = mixHex(textPrimary, canvasBg, 0.5);
+  const textInverted = pickReadableForeground(textPrimary);
+  const accentFg = pickReadableForeground(accentBrand);
+
+  const scrim = isLight ? rgbaFromHex(textPrimary, 0.34) : rgbaFromHex(sidebarBg, 0.78);
+  const sheen = isLight ? 'rgba(255, 255, 255, 0.85)' : 'rgba(255, 255, 255, 0.08)';
+
+  return {
+    '--bg-sidebar': sidebarBg,
+    '--bg-canvas': canvasBg,
+    '--bg-elevated': elevatedBg,
+    '--bg-surface': surfaceBg,
+    '--bg-surface-hover': surfaceHover,
+    '--bg-surface-active': surfaceActive,
+    '--bg-composer': composerBg,
+    '--bg-scrim': scrim,
+    '--border-subtle': borderSubtle,
+    '--border-default': borderDefault,
+    '--border-strong': borderStrong,
+    '--text-primary': textPrimary,
+    '--text-secondary': textSecondary,
+    '--text-muted': textMuted,
+    '--text-inverted': textInverted,
+    '--accent-brand': accentBrand,
+    '--accent-brand-soft': rgbaFromHex(accentBrand, isLight ? 0.12 : 0.17),
+    '--accent-primary': accentBrand,
+    '--accent-primary-fg': accentFg,
+    '--focus-ring': accentBrand,
+    '--surface-sheen': sheen,
+    '--hero-glow-alpha': isLight ? '0.1' : '0.16',
+    '--shadow-popover': isLight
+      ? `0 12px 30px ${rgbaFromHex(textPrimary, 0.12)}, 0 0 0 1px ${borderDefault}`
+      : `0 14px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px ${borderDefault}`,
+    '--shadow-composer': isLight
+      ? `0 6px 24px ${rgbaFromHex(textPrimary, 0.07)}`
+      : '0 8px 28px rgba(0, 0, 0, 0.38)',
+    '--bloom-primary': isLight
+      ? `0 0 14px -2px ${rgbaFromHex(accentBrand, 0.32)}, 0 2px 8px ${rgbaFromHex(accentBrand, 0.18)}`
+      : `0 0 16px -2px ${rgbaFromHex(accentBrand, 0.52)}, 0 2px 8px ${rgbaFromHex(accentBrand, 0.26)}`,
+    '--bloom-brand': `0 0 14px -2px ${rgbaFromHex(accentBrand, isLight ? 0.28 : 0.44)}, 0 0 0 1px ${rgbaFromHex(accentBrand, 0.28)}`,
+    '--bloom-brand-soft': `0 0 12px -3px ${rgbaFromHex(accentBrand, isLight ? 0.2 : 0.32)}`,
+  };
+}
+
+export function resolveActiveCustomTheme(
+  activeCustomThemeId?: string | null,
+  customThemes?: CustomThemeDefinition[],
+): CustomThemeDefinition | null {
+  if (!activeCustomThemeId || !customThemes?.length) return null;
+  return customThemes.find((t) => t.id === activeCustomThemeId) ?? null;
+}
+
 export function resolveTitlebarColors(
   theme: ThemeMode,
   preset: ThemePreset = 'obsidian',
   systemDark = true,
+  activeCustomTheme?: CustomThemeDefinition | null,
 ): { color: string; symbolColor: string; backgroundColor: string } {
+  if (activeCustomTheme) {
+    return {
+      color: normalizeHex(activeCustomTheme.colors.sidebarBg, '#0e0e10'),
+      symbolColor: normalizeHex(activeCustomTheme.colors.textPrimary, '#e4e4e7'),
+      backgroundColor: normalizeHex(activeCustomTheme.colors.canvasBg, '#141417'),
+    };
+  }
   const effectiveMode = theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
   const meta = THEME_PRESETS.find((p) => p.id === preset);
   if (meta && meta.base === effectiveMode) {
@@ -303,7 +527,21 @@ export function resolveWindowMaterial(
   preset: ThemePreset = 'obsidian',
   glassIntensity: GlassIntensity = 'subtle',
   systemDark = true,
+  activeCustomTheme?: CustomThemeDefinition | null,
 ): WindowMaterialConfig {
+  if (activeCustomTheme) {
+    const useAcrylic = glassIntensity !== 'off';
+    const canvasBg = normalizeHex(activeCustomTheme.colors.canvasBg, '#141417');
+    const sidebarBg = normalizeHex(activeCustomTheme.colors.sidebarBg, '#0e0e10');
+    const symbolColor = normalizeHex(activeCustomTheme.colors.textPrimary, '#e4e4e7');
+    return {
+      effectiveMode: activeCustomTheme.base,
+      useAcrylic,
+      backgroundColor: useAcrylic ? '#00000000' : canvasBg,
+      overlayColor: useAcrylic ? '#00000000' : sidebarBg,
+      symbolColor,
+    };
+  }
   const effectiveMode: 'light' | 'dark' =
     theme === 'system' ? (systemDark ? 'dark' : 'light') : theme;
   const meta = THEME_PRESETS.find((p) => p.id === preset);
