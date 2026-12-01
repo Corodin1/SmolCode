@@ -273,6 +273,7 @@ export function registerIpcHandlers(deps: {
         mainModel?: string;
         fastModel?: string;
         effort?: EffortLevel;
+        thinkingEnabled?: boolean;
         approvalPolicy?: ApprovalPolicy;
       },
     ) => {
@@ -292,6 +293,9 @@ export function registerIpcHandlers(deps: {
         mainModel: input.mainModel ?? providerDefault,
         fastModel: input.fastModel ?? settings.defaultFastModel,
         effort: input.effort ?? settings.defaultEffort,
+        ...(input.thinkingEnabled !== undefined
+          ? { thinkingEnabled: input.thinkingEnabled }
+          : {}),
         approvalPolicy: input.approvalPolicy ?? settings.defaultApprovalPolicy,
         draftText: '',
         draftChips: [],

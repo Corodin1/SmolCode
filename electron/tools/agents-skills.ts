@@ -343,14 +343,22 @@ export function formatSkillCatalogForPrompt(
   maxChars = 1600,
 ): string {
   if (skills.length === 0) return '';
+  const scopePriority: Record<SkillEntry['scope'], number> = {
+    repo: 0,
+    global: 1,
+    builtin: 2,
+  };
+  const ordered = [...skills].sort(
+    (a, b) => scopePriority[a.scope] - scopePriority[b.scope],
+  );
   const lines: string[] = [];
   let len = 0;
 
-  for (const sk of skills) {
+  for (const sk of ordered) {
     const desc = (sk.description || 'Workspace instructions').replace(/\s+/g, ' ').slice(0, 140);
     const line = `- ${sk.name} [${sk.scope}]: ${desc}`;
     if (len + line.length + 1 > maxChars && lines.length >= 4) {
-      lines.push(`... (+${skills.length - lines.length} more skills)`);
+      lines.push(`... (+${ordered.length - lines.length} more skills)`);
       break;
     }
     lines.push(line);

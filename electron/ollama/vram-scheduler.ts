@@ -7,6 +7,10 @@ import type {
   OllamaModelInfo,
   VramStatus,
 } from '../../src/shared/types';
+import {
+  parseSharedModelBillionParams,
+  resolveEffectiveThinking,
+} from '../../src/shared/thinking';
 import type { OllamaClient } from './client';
 import { getEffortProfile } from './effort-profiles';
 
@@ -93,14 +97,7 @@ export function parseModelBillionParams(
   modelName: string,
   modelInfo?: OllamaModelInfo,
 ): number | null {
-  const paramStr = modelInfo?.parameterSize ?? '';
-  const match =
-    paramStr.match(/(\d+(?:\.\d+)?)\s*([bm])/i) ??
-    modelName.match(/[:-](\d+(?:\.\d+)?)\s*([bm])\b/i);
-  if (!match) return null;
-  const num = Number(match[1]);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return match[2].toLowerCase() === 'm' ? num / 1000 : num;
+  return parseSharedModelBillionParams(modelName, modelInfo);
 }
 
 export function inferModelSamplingProfile(
@@ -119,12 +116,11 @@ export function inferModelSamplingProfile(
 } {
   const lower = modelName.toLowerCase();
   const paramsB = parseModelBillionParams(modelName, modelInfo);
-  const isTiny = paramsB !== null && paramsB <= 4.2;
+  const isSmallLocal = paramsB !== null && paramsB <= 14.5;
   const isThinkingFamily =
     lower.includes('qwen3') || lower.includes('deepseek') || lower.includes('r1');
   const supportsThink = modelInfo?.capabilities.thinking ?? true;
-  // Auto-disable thinking on <=4B models unless explicitly supported and large enough
-  const allowThink = supportsThink && thinkEnabled && !isTiny;
+  const allowThink = supportsThink && thinkEnabled;
 
   if (allowThink && isThinkingFamily) {
     return {
@@ -132,7 +128,7 @@ export function inferModelSamplingProfile(
       temperature: Math.max(baseTemperature, 0.25),
       top_p: 0.95,
       min_p: 0.05,
-      repeat_penalty: 1.06,
+      repeat_penalty: isSmallLocal ? 1.08 : 1.06,
       presence_penalty: 0.4,
       num_batch: 512,
     };
@@ -143,7 +139,7 @@ export function inferModelSamplingProfile(
     temperature: baseTemperature,
     top_p: 0.9,
     min_p: 0.05,
-    repeat_penalty: 1.08,
+    repeat_penalty: isSmallLocal ? 1.1 : 1.08,
     num_batch: 512,
   };
 }
@@ -288,6 +284,7 @@ export class VramScheduler {
     fastModel: string;
     mainModel: string;
     effort: EffortLevel;
+    thinkingEnabled?: boolean;
     settings: AppSettings;
     modelInfo?: OllamaModelInfo;
     requiredTokens?: number;
@@ -307,9 +304,17 @@ export class VramScheduler {
     const isCloud = !isLocalOllama && !isLocalOpenAi;
     const maxCtx = params.modelInfo?.contextLength ?? (isCloud ? 131_072 : profile.numCtx);
 
+    const thinkingResolution = resolveEffectiveThinking({
+      threadThinkingEnabled: params.thinkingEnabled,
+      effort: params.effort,
+      modelName: params.role === 'fast' ? params.fastModel || params.mainModel : params.mainModel,
+      provider,
+      modelInfo: params.modelInfo,
+    });
+
     if (isCloud) {
       const cloudCtx = maxCtx;
-      const isCloudThinking = supportsThink && params.effort !== 'low';
+      const isCloudThinking = thinkingResolution.enabled;
       const rawPredict = isCloudThinking
         ? params.effort === 'xhigh'
           ? 65_536
@@ -318,7 +323,7 @@ export class VramScheduler {
       const cloudPredict = Math.min(rawPredict, Math.max(8192, Math.floor(cloudCtx * 0.5)));
       return {
         model: params.role === 'fast' ? params.fastModel || params.mainModel : params.mainModel,
-        think: supportsThink ? params.effort !== 'low' : false,
+        think: supportsThink ? thinkingResolution.enabled : false,
         keepAlive: -1,
         options: {
           num_ctx: cloudCtx,
@@ -382,11 +387,10 @@ export class VramScheduler {
     const sampling = inferModelSamplingProfile(
       params.mainModel,
       params.modelInfo,
-      profile.mainThink || params.effort === 'xhigh',
+      thinkingResolution.enabled,
       profile.temperature,
     );
-    const effectiveThink =
-      params.effort === 'low' ? false : sampling.allowThink;
+    const effectiveThink = sampling.allowThink;
     const adaptiveCtx =
       useAdaptive && params.requiredTokens
         ? computeAdaptiveNumCtx({

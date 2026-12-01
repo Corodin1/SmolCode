@@ -4,9 +4,15 @@ import {
   buildImmutableZoneAPrefix,
   buildNonToolFallbackGuide,
   buildStructuredTurnMemory,
+  formatTailWorkingState,
   packThreeZoneContext,
   type StepHistoryItem,
 } from '../../electron/intel/context-packer';
+import {
+  extractFindingsFromToolResult,
+  recordLedgerFinding,
+  summarizeFoldedSlice,
+} from '../../electron/agent/working-memory';
 import { digestCommandOutput } from '../../electron/intel/error-digest';
 import { AGENT_TOOLS } from '../../electron/tools/tool-registry';
 import type { TurnRecord } from '../../src/shared/types';
@@ -353,5 +359,61 @@ describe('KV-cache context packer & error digest', () => {
 
     expect(packed.tokensSavedByFolding).toBeGreaterThan(500);
     expect(packed.activeContextTokens).toBeLessThanOrEqual(4096);
+    const tailMsg = packed.messages[packed.messages.length - 1];
+    expect(tailMsg.role).toBe('user');
+    expect(tailMsg.content).toContain('## Working State');
+  });
+
+  it('extracts durable findings, preserves folded slice summaries, and anchors Working State at tail', () => {
+    const ledger = {
+      goal: 'Fix tax rounding in checkout',
+      inspectedSymbols: ['src/tax.ts:L1-40'],
+      modifiedFiles: [],
+      activeErrors: [],
+      verifiedChecks: [],
+      findings: [] as string[],
+      currentStepHint: 'step-1: Patch calculateTax',
+    };
+
+    const readOutput = [
+      '1:ab| export function calculateTax(amount: number, rate: number) {',
+      '2:cd|   return amount * rate;',
+      '3:ef| }',
+      '4:01| export class TaxCalculator {}',
+    ].join('\n');
+
+    const finding = extractFindingsFromToolResult({
+      toolName: 'read_range',
+      args: { filePath: 'src/tax.ts', startLine: 1, endLine: 40 },
+      output: readOutput,
+    });
+    expect(finding).toContain('src/tax.ts:L1-40');
+    expect(finding).toContain('calculateTax');
+    recordLedgerFinding(ledger, finding);
+    expect(ledger.findings).toHaveLength(1);
+
+    const foldedText = summarizeFoldedSlice(
+      'read_range',
+      { filePath: 'src/tax.ts', startLine: 1, endLine: 40 },
+      readOutput,
+    );
+    expect(foldedText).toContain('[Folded read_range(src/tax.ts)');
+    expect(foldedText).toContain('calculateTax');
+
+    const smallZoneA = buildImmutableZoneAPrefix({
+      agentsPrompt: '',
+      repoSkeleton: 'src/tax.ts [20L]',
+      toolDefs: AGENT_TOOLS,
+      smallLocalTier: true,
+    });
+    expect(smallZoneA.systemPrompt).toContain('patch_file');
+
+    const tail = formatTailWorkingState({
+      ledger,
+      actionNudge: 'Stop scanning and edit src/tax.ts now.',
+    });
+    expect(tail).toContain('Active Step: step-1: Patch calculateTax');
+    expect(tail).toContain('Facts Learned:');
+    expect(tail).toContain('Next Action Guidance: Stop scanning and edit src/tax.ts now.');
   });
 });

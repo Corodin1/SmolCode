@@ -271,6 +271,28 @@ export function looksLikeProseQuestions(text: string): boolean {
 }
 
 /**
+ * Detects short/medium assistant prose with 0 tool calls where a small model narrates
+ * its next intended action ("Let me inspect X...", "I will check...") instead of actually
+ * invoking the tool, which would otherwise cause a premature empty/no-op turn exit.
+ */
+export function looksLikeDeferredActionProse(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 650) return false;
+  // Do not treat substantive multi-line code or completed summaries as deferred action
+  if (trimmed.includes('```')) return false;
+  const deferredPrefixRx =
+    /^(?:sure|okay|alright|got it|now|first|next|let me|i(?:'ll| will| am going to| need to| should)|we(?:'ll| need to| should))\b[^.!?\n]{0,180}\b(?:check|inspect|read|search|look|find|examine|analyze|open|list|run|test|edit|update|patch|fix|write|verify|explore|review)\b/i;
+  const trailingColonOrEllipsisRx = /(?::|\.\.\.)\s*$/;
+  if (deferredPrefixRx.test(trimmed)) return true;
+  if (trimmed.length < 220 && trailingColonOrEllipsisRx.test(trimmed)) {
+    return /\b(?:check|inspect|read|search|look|find|examine|analyze|open|list|run|test|edit|update|patch|fix|write|verify|next|step)\b/i.test(
+      trimmed,
+    );
+  }
+  return false;
+}
+
+/**
  * Extracts a structured plan from markdown prose when a model wrote a concrete numbered
  * plan without calling `propose_plan`, ensuring the user still receives the Approve UI card.
  */

@@ -25,6 +25,16 @@ const PRICING_RULES: Array<{ match: RegExp; rate: ModelPricingRate }> = [
   // Gemini
   { match: /gemini-2\.5-pro|gemini-3.*pro/i, rate: { inputPerM: 1.25, cachedInputPerM: 0.31, cacheWritePerM: 1.25, outputPerM: 10 } },
   { match: /gemini-2\.5-flash|gemini-3.*flash|flash/i, rate: { inputPerM: 0.15, cachedInputPerM: 0.0375, cacheWritePerM: 0.15, outputPerM: 0.6 } },
+  // Mistral
+  { match: /devstral-small/i, rate: { inputPerM: 0.1, cachedInputPerM: 0.1, cacheWritePerM: 0.1, outputPerM: 0.3 } },
+  { match: /devstral/i, rate: { inputPerM: 0.4, cachedInputPerM: 0.4, cacheWritePerM: 0.4, outputPerM: 2.0 } },
+  { match: /codestral/i, rate: { inputPerM: 0.3, cachedInputPerM: 0.3, cacheWritePerM: 0.3, outputPerM: 0.9 } },
+  { match: /magistral-medium/i, rate: { inputPerM: 2.0, cachedInputPerM: 2.0, cacheWritePerM: 2.0, outputPerM: 5.0 } },
+  { match: /magistral-small/i, rate: { inputPerM: 0.5, cachedInputPerM: 0.5, cacheWritePerM: 0.5, outputPerM: 1.5 } },
+  { match: /mistral-large/i, rate: { inputPerM: 2.0, cachedInputPerM: 2.0, cacheWritePerM: 2.0, outputPerM: 6.0 } },
+  { match: /mistral-medium/i, rate: { inputPerM: 0.4, cachedInputPerM: 0.4, cacheWritePerM: 0.4, outputPerM: 2.0 } },
+  { match: /mistral-small/i, rate: { inputPerM: 0.1, cachedInputPerM: 0.1, cacheWritePerM: 0.1, outputPerM: 0.3 } },
+  { match: /ministral/i, rate: { inputPerM: 0.1, cachedInputPerM: 0.1, cacheWritePerM: 0.1, outputPerM: 0.1 } },
 ];
 
 export function isLocalProvider(provider: InferenceProvider): boolean {

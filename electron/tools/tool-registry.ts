@@ -578,6 +578,8 @@ export function buildToolListForThread(
     hasImageGenSkill?: boolean;
     toolSystem?: ToolSystemMode;
     compactTier?: boolean;
+    smallLocalTier?: boolean;
+    hasSwarmSkill?: boolean;
     enableSubagents?: boolean;
   },
 ): OllamaToolDef[] {
@@ -589,20 +591,23 @@ export function buildToolListForThread(
     /\b(make a plan|create a plan|propose a plan|draft a plan|plan before|grill me)\b/i.test(
       promptLowerForPlan,
     );
+  const isSmallLocal = Boolean(options?.compactTier || options?.smallLocalTier);
+  const allowSwarmAndSubagents =
+    Boolean(options?.enableSubagents) && (!isSmallLocal || Boolean(options?.hasSwarmSkill));
 
   if (options?.toolSystem === 'codemode') {
     return interactionMode === 'plan'
       ? [
           EXECUTE_CODE_TOOL,
           ...PLANNING_TOOLS,
-          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ]
       : [
           EXECUTE_CODE_TOOL,
           ...(wantsExplicitPlan ? PLANNING_TOOLS : requestInputTool ? [requestInputTool] : []),
           ...(options?.hasActivePlan ? [UPDATE_PLAN_STEP_TOOL] : []),
-          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ];
   }
@@ -641,7 +646,7 @@ export function buildToolListForThread(
       ? [
           ...readOnly,
           ...PLANNING_TOOLS,
-          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ]
       : [
@@ -649,14 +654,17 @@ export function buildToolListForThread(
           ...scopedMutating,
           ...(wantsExplicitPlan ? PLANNING_TOOLS : requestInputTool ? [requestInputTool] : []),
           ...(options?.hasActivePlan ? [UPDATE_PLAN_STEP_TOOL] : []),
-          ...(options?.enableSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
+          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ];
 
   const mcpTools: OllamaToolDef[] = [];
+  const maxPerServer = isSmallLocal ? 4 : 12;
+  const maxTotalMcp = isSmallLocal ? 6 : Number.POSITIVE_INFINITY;
   for (const srv of mcpServers) {
     if (!srv.enabled || !srv.tools?.length) continue;
-    for (const t of srv.tools.slice(0, 12)) {
+    for (const t of srv.tools.slice(0, maxPerServer)) {
+      if (mcpTools.length >= maxTotalMcp) break;
       const safeSrv = srv.name.replace(/[^a-zA-Z0-9_-]/g, '_');
       const safeTool = t.name.replace(/[^a-zA-Z0-9_-]/g, '_');
       const shortDesc = (t.description || t.name).replace(/\s+/g, ' ').slice(0, 140);
@@ -672,6 +680,7 @@ export function buildToolListForThread(
         },
       });
     }
+    if (mcpTools.length >= maxTotalMcp) break;
   }
   return [...base, ...mcpTools];
 }

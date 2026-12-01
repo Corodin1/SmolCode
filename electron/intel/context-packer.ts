@@ -7,6 +7,7 @@ import type {
 } from '../../src/shared/types';
 import type { OllamaChatMessage, OllamaToolDef } from '../ollama/client';
 import { formatEffortSystemDirective } from '../ollama/effort-profiles';
+import { summarizeFoldedSlice } from '../agent/working-memory';
 import { digestCommandOutput } from './error-digest';
 
 export interface StepHistoryItem {
@@ -93,10 +94,12 @@ export function buildImmutableZoneAPrefix(params: {
   toolSystem?: ToolSystemMode;
   codemodeGuide?: string;
   compactTier?: boolean;
+  smallLocalTier?: boolean;
 }): { systemPrompt: string; prefixHash: string; prefixTokens: number } {
   const interactionMode = params.interactionMode ?? 'build';
   const isPlan = interactionMode === 'plan';
   const isCodemode = params.toolSystem === 'codemode';
+  const isStreamlinedLocal = Boolean(params.compactTier || params.smallLocalTier);
   const effortDirective = formatEffortSystemDirective(
     params.effort ?? 'medium',
     interactionMode,
@@ -111,38 +114,51 @@ export function buildImmutableZoneAPrefix(params: {
     ? [
         `You are SmolCode, an autonomous coding agent.`,
         osShellRule,
-        `- Use Prefetched Context Slices directly; never re-read unchanged slices.`,
+        `- Act on Prefetched Context Slices and Working State; do not re-read unchanged files.`,
         isPlan
-          ? `- PLAN MODE (read-only): Inspect, clarify if needed, call propose_plan, then finish_turn.`
+          ? `- PLAN MODE (read-only): Inspect, clarify via request_user_input if needed, call propose_plan, then finish_turn.`
           : isCodemode
             ? `- Batch reads/edits/checks in \`execute_code\` via \`smolcode.*\`. Verify then finish_turn.`
-            : `- Edit via patch_hashline (line:hash anchors) or <file_write>/<replace_symbol>. Verify then finish_turn.`,
+            : `- Edit using patch_file (oldText/newText) or create_file (or <replace_symbol>/<file_write>). Use patch_hashline only with exact line:hash anchors. Verify then finish_turn.`,
         `\n## Mode\n${effortDirective}`,
       ]
-    : [
-        `You are SmolCode, an autonomous coding agent.`,
-        `Rules:`,
-        osShellRule,
-        `- Act directly on Prefetched Context Slices without redundant re-reads.`,
-        isCodemode
-          ? `- Use \`execute_code\` to compose multiple \`smolcode.fs.*\`, \`smolcode.intel.*\`, \`smolcode.shell.run\`, \`smolcode.skills.read\`, and \`smolcode.mcp.call\` operations in a single script round-trip.`
-          : `- Use read_symbol / read_range before editing; use list_dir / find_files for layout or non-code files.`,
-        isCodemode
-          ? `- If Available Skills lists a matching skill, call \`await smolcode.skills.read(name)\` inside \`execute_code\`.`
-          : `- If Available Skills lists a matching skill, call read_skill(name) first.`,
-        isPlan
-          ? `- PLAN MODE (read-only): Explore without modifying files. When interviewing/grilling the user or resolving open design choices, ALWAYS call request_user_input (never plain text questions). When the plan is ready, ALWAYS call propose_plan({ title, summary, steps }) so the user gets the interactive approval button before calling finish_turn.`
-          : isCodemode
-            ? `- Inside \`execute_code\`, read target ranges/symbols before editing with \`smolcode.fs.patchHashline\` (exact line:hash anchors), \`smolcode.fs.patchFile\`, or \`smolcode.fs.createFile\`. Syntax & diagnostics are auto-checked.`
-            : `- Prefer <file_write path="...">...</file_write>, <replace_symbol path="..." symbol="...">...</replace_symbol>, or <replace_range path="..." start="..." end="...">...</replace_range> with complete raw code (no "... existing code ..." placeholders) for new files or multi-line edits. Prefer patch_hashline (exact line:hash anchors) for small 1-3 line fixes; reserve patch_file for short unique blocks. Syntax & diagnostics are auto-checked.`,
-        !isPlan && !isCodemode
-          ? `- When following an approved plan, update steps via update_plan_step.`
-          : !isPlan && isCodemode
-            ? `- When following an approved plan, update steps via \`update_plan_step\` or \`smolcode.plan.updateStep\`.`
-            : '',
-        `- Verify changes when appropriate, then call finish_turn.`,
-        `\n## Reasoning & Engineering Mode\n${effortDirective}`,
-      ].filter(Boolean);
+    : isStreamlinedLocal && !isCodemode
+      ? [
+          `You are SmolCode, an autonomous coding agent.`,
+          `Rules:`,
+          osShellRule,
+          `- Act directly on Prefetched Context Slices and Working State; avoid re-reading unchanged files.`,
+          `- Read targeted ranges via read_symbol / read_range, then edit using patch_file (exact oldText/newText) or create_file (or <file_write>/<replace_symbol> tags). Reserve patch_hashline for 1-3 line fixes with exact line:hash anchors.`,
+          `- If Available Skills lists a matching skill, call read_skill(name) first.`,
+          isPlan
+            ? `- PLAN MODE (read-only): Explore without modifying files. Call request_user_input for clarifying choices and propose_plan({ title, summary, steps }) before finish_turn.`
+            : `- Update approved plan steps via update_plan_step, verify edits, then call finish_turn.`,
+          `\n## Reasoning & Engineering Mode\n${effortDirective}`,
+        ]
+      : [
+          `You are SmolCode, an autonomous coding agent.`,
+          `Rules:`,
+          osShellRule,
+          `- Act directly on Prefetched Context Slices without redundant re-reads.`,
+          isCodemode
+            ? `- Use \`execute_code\` to compose multiple \`smolcode.fs.*\`, \`smolcode.intel.*\`, \`smolcode.shell.run\`, \`smolcode.skills.read\`, and \`smolcode.mcp.call\` operations in a single script round-trip.`
+            : `- Use read_symbol / read_range before editing; use list_dir / find_files for layout or non-code files.`,
+          isCodemode
+            ? `- If Available Skills lists a matching skill, call \`await smolcode.skills.read(name)\` inside \`execute_code\`.`
+            : `- If Available Skills lists a matching skill, call read_skill(name) first.`,
+          isPlan
+            ? `- PLAN MODE (read-only): Explore without modifying files. When interviewing/grilling the user or resolving open design choices, ALWAYS call request_user_input (never plain text questions). When the plan is ready, ALWAYS call propose_plan({ title, summary, steps }) so the user gets the interactive approval button before calling finish_turn.`
+            : isCodemode
+              ? `- Inside \`execute_code\`, read target ranges/symbols before editing with \`smolcode.fs.patchHashline\` (exact line:hash anchors), \`smolcode.fs.patchFile\`, or \`smolcode.fs.createFile\`. Syntax & diagnostics are auto-checked.`
+              : `- Prefer <file_write path="...">...</file_write>, <replace_symbol path="..." symbol="...">...</replace_symbol>, or <replace_range path="..." start="..." end="...">...</replace_range> with complete raw code (no "... existing code ..." placeholders) for new files or multi-line edits. Prefer patch_hashline (exact line:hash anchors) for small 1-3 line fixes; reserve patch_file for short unique blocks. Syntax & diagnostics are auto-checked.`,
+          !isPlan && !isCodemode
+            ? `- When following an approved plan, update steps via update_plan_step.`
+            : !isPlan && isCodemode
+              ? `- When following an approved plan, update steps via \`update_plan_step\` or \`smolcode.plan.updateStep\`.`
+              : '',
+          `- Verify changes when appropriate, then call finish_turn.`,
+          `\n## Reasoning & Engineering Mode\n${effortDirective}`,
+        ].filter(Boolean);
 
   if (params.codemodeGuide?.trim()) {
     parts.push(`\n${params.codemodeGuide.trim()}`);
@@ -244,12 +260,45 @@ export function formatLedgerBlock(ledger: WorkingMemoryLedger): string {
   const lines = [
     `## Working Memory Ledger`,
     `Goal: ${ledger.goal}`,
+    ...(ledger.currentStepHint ? [`Active Step: ${ledger.currentStepHint}`] : []),
     `Inspected: ${ledger.inspectedSymbols.slice(-12).join(', ') || 'none'}`,
+    ...(ledger.findings && ledger.findings.length > 0
+      ? [`Findings:\n${ledger.findings.slice(-8).map((f) => `- ${f}`).join('\n')}`]
+      : []),
     `Modified: ${ledger.modifiedFiles.join(', ') || 'none'}`,
     `Verified: ${ledger.verifiedChecks.slice(-6).join('; ') || 'none'}`,
   ];
   if (ledger.activeErrors.length > 0) {
     lines.push(`Active Errors:\n${ledger.activeErrors.slice(-4).join('\n')}`);
+  }
+  return lines.join('\n');
+}
+
+export function formatTailWorkingState(params: {
+  ledger: WorkingMemoryLedger;
+  actionNudge?: string;
+}): string {
+  const { ledger, actionNudge } = params;
+  const lines = [`## Working State`, `Goal: ${ledger.goal}`];
+  if (ledger.currentStepHint) {
+    lines.push(`Active Step: ${ledger.currentStepHint}`);
+  }
+  if (ledger.findings && ledger.findings.length > 0) {
+    lines.push(`Facts Learned:\n${ledger.findings.slice(-6).map((f) => `- ${f}`).join('\n')}`);
+  } else if (ledger.inspectedSymbols.length > 0) {
+    lines.push(`Already Inspected: ${ledger.inspectedSymbols.slice(-8).join(', ')}`);
+  }
+  if (ledger.modifiedFiles.length > 0) {
+    lines.push(`Modified: ${ledger.modifiedFiles.join(', ')}`);
+  }
+  if (ledger.verifiedChecks.length > 0) {
+    lines.push(`Verified: ${ledger.verifiedChecks.slice(-4).join('; ')}`);
+  }
+  if (ledger.activeErrors.length > 0) {
+    lines.push(`Active Errors: ${ledger.activeErrors.slice(-2).join(' | ').slice(0, 260)}`);
+  }
+  if (actionNudge?.trim()) {
+    lines.push(`Next Action Guidance: ${actionNudge.trim()}`);
   }
   return lines.join('\n');
 }
@@ -352,6 +401,8 @@ export function packThreeZoneContext(params: {
   steps: StepHistoryItem[];
   numCtx: number;
   steeringNotes?: string[];
+  actionNudge?: string;
+  includeTailState?: boolean;
 }): PackedContextResult {
   const effortBlock = params.effortGuidance?.trim()
     ? `\n## Effort Policy\n${params.effortGuidance.trim()}`
@@ -468,9 +519,7 @@ export function packThreeZoneContext(params: {
       let resultContent = tc.result;
 
       if (isFoldedEpoch && tc.isReadOnlySlice && resultContent.length > 260) {
-        const target =
-          String(tc.arguments.filePath ?? tc.arguments.path ?? tc.arguments.query ?? 'target');
-        const folded = `[Folded ${tc.name}(${target}) — reflected in Working Memory Ledger; call ${tc.name} again only if exact line:hash anchors are needed]`;
+        const folded = summarizeFoldedSlice(tc.name, tc.arguments, resultContent);
         tokensSavedByFolding += Math.max(
           0,
           estimateTokens(resultContent) - estimateTokens(folded),
@@ -512,11 +561,26 @@ export function packThreeZoneContext(params: {
     }
   }
 
-  // Append mid-turn steering at the tail so messages[0..N-1] stay KV-cached
+  // Append tail Working State + mid-turn steering at the tail so messages[0..N-1] stay KV-cached
+  const shouldIncludeTailState =
+    (params.includeTailState ?? params.steps.length > 0) || Boolean(params.actionNudge);
+  const tailSections: string[] = [];
+  if (shouldIncludeTailState) {
+    tailSections.push(
+      formatTailWorkingState({
+        ledger: params.ledger,
+        actionNudge: params.actionNudge,
+      }),
+    );
+  }
   if (params.steeringNotes && params.steeringNotes.length > 0) {
+    tailSections.push(`[User Steering Update]:\n${params.steeringNotes.join('\n')}`);
+  }
+  const hasTailNote = tailSections.length > 0;
+  if (hasTailNote) {
     messages.push({
       role: 'user',
-      content: `[User Steering Update]:\n${params.steeringNotes.join('\n')}`,
+      content: tailSections.join('\n\n'),
     });
   }
 
@@ -525,10 +589,11 @@ export function packThreeZoneContext(params: {
     messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
   let totalTokens = computeTotal();
   const seedMsgCount = baseMessages.length;
+  const protectedTailMessages = hasTailNote ? 1 : 0;
 
-  // Stage 1: Trim older tool results before the final 4 messages
+  // Stage 1: Trim older tool results before the final 4 messages (plus protected tail state)
   if (totalTokens > hardBudget) {
-    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 4);
+    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 4 - protectedTailMessages);
     for (let i = seedMsgCount; i < safeTrimLimit && totalTokens > hardBudget; i++) {
       if (messages[i].role === 'tool' && messages[i].content.length > 260) {
         const prevTokens = estimateMessageTokens(messages[i]);
@@ -602,7 +667,7 @@ export function packThreeZoneContext(params: {
   };
 
   if (totalTokens > hardBudget) {
-    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 3);
+    const safeTrimLimit = Math.max(seedMsgCount, messages.length - 3 - protectedTailMessages);
     for (let i = seedMsgCount; i < safeTrimLimit && totalTokens > hardBudget; i++) {
       compactAssistantStep(i);
     }
@@ -639,13 +704,15 @@ export function packThreeZoneContext(params: {
   }
 
   // Stage 5: Last-resort clamp on even the newest completed assistant tool_calls & tool outputs
+  // (keep the final tail Working State message intact so small models never lose their goal)
+  const clampEnd = Math.max(seedMsgCount, messages.length - protectedTailMessages);
   if (totalTokens > hardBudget) {
-    for (let i = seedMsgCount; i < messages.length && totalTokens > hardBudget; i++) {
+    for (let i = seedMsgCount; i < clampEnd && totalTokens > hardBudget; i++) {
       compactAssistantStep(i);
     }
   }
   if (totalTokens > hardBudget) {
-    for (let i = seedMsgCount; i < messages.length && totalTokens > hardBudget; i++) {
+    for (let i = seedMsgCount; i < clampEnd && totalTokens > hardBudget; i++) {
       if (messages[i].role === 'tool' && messages[i].content.length > 400) {
         const excessChars = Math.max(200, (totalTokens - hardBudget) * 3 + 200);
         const keepLen = Math.max(260, messages[i].content.length - excessChars);

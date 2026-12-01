@@ -539,4 +539,154 @@ describe('CloudClient, SecretsManager & InferenceRouter', () => {
     expect(sentDecls[0]).not.toHaveProperty('parameters');
     expect(JSON.stringify(sentDecls[1])).not.toContain('additionalProperties');
   });
+
+  it('supports Mistral AI model discovery, API key routing, strict 9-char tool_call_id normalization, and Magistral thinking chunks', async () => {
+    const client = new CloudClient();
+    let capturedChatBody: Record<string, unknown> = {};
+
+    const mistralBase = await startMockServer((url, _m, headers, rawBody) => {
+      expect(headers.authorization).toBe('Bearer mistral-secret-1234');
+      if (url === '/models') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            data: [
+              { id: 'mistral-embed', capabilities: { completion_chat: false } },
+              { id: 'mistral-ocr-latest', capabilities: { completion_chat: false } },
+              {
+                id: 'mistral-large-latest',
+                max_context_length: 131072,
+                capabilities: { completion_chat: true, function_calling: true, vision: true },
+              },
+              {
+                id: 'devstral-small-2505',
+                max_context_length: 128000,
+                capabilities: { completion_chat: true, function_calling: true, vision: false },
+              },
+              {
+                id: 'magistral-medium-2506',
+                capabilities: { completion_chat: true, function_calling: true, vision: true },
+              },
+            ],
+          }),
+        };
+      }
+
+      expect(url).toBe('/chat/completions');
+      capturedChatBody = JSON.parse(rawBody) as Record<string, unknown>;
+      const sse = [
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                content: [
+                  { type: 'thinking', thinking: [{ type: 'text', text: 'Plan edit...' }] },
+                  { type: 'text', text: 'Done.' },
+                ],
+              },
+            },
+          ],
+        })}`,
+        `data: ${JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'AbC123xYz',
+                    function: { name: 'read_range', arguments: '{"filePath":"src/a.ts"}' },
+                  },
+                ],
+              },
+            },
+          ],
+          usage: { prompt_tokens: 90, completion_tokens: 25 },
+        })}`,
+        'data: [DONE]',
+      ].join('\n\n');
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: sse,
+      };
+    });
+
+    const store = new SmolCodeStore(':memory:');
+    const secrets = new SecretsManager();
+    const ollama = new OllamaClient('http://127.0.0.1:1');
+    const router = new InferenceRouter(ollama, store, secrets, client);
+
+    const saved = router.setProviderApiKey('mistral', 'mistral-secret-1234');
+    expect(saved.hasKey).toBe(true);
+    expect(saved.maskedHint).toBe('mist••••1234');
+
+    store.updateSettings({
+      inferenceProvider: 'mistral',
+      cloudBaseUrls: { mistral: mistralBase },
+    });
+
+    const catalog = await router.listModels('mistral');
+    expect(catalog.provider).toBe('mistral');
+    expect(catalog.models.map((m) => m.name)).toEqual([
+      'devstral-small-2505',
+      'mistral-large-latest',
+      'magistral-medium-2506',
+    ]);
+    expect(catalog.models[0].contextLength).toBe(128000);
+    expect(catalog.models[2].capabilities.thinking).toBe(true);
+    expect(catalog.models[1].capabilities.vision).toBe(true);
+
+    let streamedThinking = '';
+    let streamedContent = '';
+    const resp = await router.chatStream('mistral', {
+      model: 'devstral-small-2505',
+      messages: [
+        { role: 'user', content: 'inspect' },
+        {
+          role: 'assistant',
+          content: '',
+          reasoning_content: 'Prior DeepSeek thought from thread history',
+          tool_calls: [
+            { id: 'call_non_9_char_id', function: { name: 'list_dir', arguments: {} } },
+            { id: 'x9K2mPqR1', function: { name: 'read_range', arguments: { filePath: 'a.ts' } } },
+          ],
+        },
+        { role: 'tool', tool_call_id: 'call_non_9_char_id', content: 'src/' },
+        { role: 'tool', tool_call_id: 'x9K2mPqR1', content: 'const x = 1;' },
+      ],
+      onThinkingDelta: (d) => {
+        streamedThinking += d;
+      },
+      onContentDelta: (d) => {
+        streamedContent += d;
+      },
+    });
+
+    expect(capturedChatBody).not.toHaveProperty('stream_options');
+    const sentMessages = capturedChatBody.messages as Array<Record<string, unknown>>;
+    const assistantMsg = sentMessages[1] as {
+      content: unknown;
+      reasoning_content?: unknown;
+      tool_calls: Array<{ id: string }>;
+    };
+    expect(assistantMsg.content).toBe('');
+    expect(assistantMsg).not.toHaveProperty('reasoning_content');
+    expect(assistantMsg.tool_calls[0].id).toMatch(/^[a-zA-Z0-9]{9}$/);
+    expect(assistantMsg.tool_calls[1].id).toBe('x9K2mPqR1');
+    expect((sentMessages[2] as { tool_call_id: string }).tool_call_id).toBe(
+      assistantMsg.tool_calls[0].id,
+    );
+    expect((sentMessages[3] as { tool_call_id: string }).tool_call_id).toBe('x9K2mPqR1');
+
+    expect(streamedThinking).toBe('Plan edit...');
+    expect(streamedContent).toBe('Done.');
+    expect(resp.thinking).toBe('Plan edit...');
+    expect(resp.content).toBe('Done.');
+    expect(resp.toolCalls).toEqual([
+      { id: 'AbC123xYz', name: 'read_range', arguments: { filePath: 'src/a.ts' } },
+    ]);
+
+    store.close();
+  });
 });

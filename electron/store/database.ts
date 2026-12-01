@@ -288,6 +288,7 @@ export class SmolCodeStore {
   }
 
   private mapThreadRow(row: Record<string, unknown>): ThreadRecord {
+    const rawThinking = row.thinking_enabled;
     return {
       id: String(row.id),
       projectId: String(row.project_id),
@@ -296,6 +297,9 @@ export class SmolCodeStore {
       mainModel: String(row.main_model),
       fastModel: String(row.fast_model),
       effort: row.effort as ThreadRecord['effort'],
+      ...(rawThinking === 0 || rawThinking === 1
+        ? { thinkingEnabled: Boolean(rawThinking) }
+        : {}),
       approvalPolicy: row.approval_policy as ThreadRecord['approvalPolicy'],
       draftText: String(row.draft_text ?? ''),
       draftChips: safeJsonParse<ComposerChip[]>(
@@ -341,13 +345,15 @@ export class SmolCodeStore {
     const interactionMode = input.interactionMode ?? 'build';
     const queuedPrompts = input.queuedPrompts ?? [];
     const archived = Boolean(input.archived);
+    const thinkingParam =
+      input.thinkingEnabled === undefined ? null : input.thinkingEnabled ? 1 : 0;
     this.db
       .prepare(
         `INSERT INTO threads (
           id, project_id, title, mode, interaction_mode, worktree_path, worktree_branch, base_branch,
-          main_model, fast_model, effort, approval_policy, draft_text, draft_chips_json,
+          main_model, fast_model, effort, thinking_enabled, approval_policy, draft_text, draft_chips_json,
           queued_prompts_json, status, unread, pinned, archived, created_at, updated_at
-        ) VALUES (?, ?, ?, 'local', ?, NULL, NULL, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, 'local', ?, NULL, NULL, 'local', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -357,6 +363,7 @@ export class SmolCodeStore {
         input.mainModel,
         input.fastModel,
         input.effort,
+        thinkingParam,
         input.approvalPolicy,
         input.draftText,
         JSON.stringify(input.draftChips ?? []),
@@ -389,11 +396,13 @@ export class SmolCodeStore {
       ...patch,
       updatedAt: Date.now(),
     };
+    const thinkingParam =
+      next.thinkingEnabled === undefined ? null : next.thinkingEnabled ? 1 : 0;
     this.db
       .prepare(
         `UPDATE threads SET
           title = ?, interaction_mode = ?,
-          main_model = ?, fast_model = ?, effort = ?, approval_policy = ?,
+          main_model = ?, fast_model = ?, effort = ?, thinking_enabled = ?, approval_policy = ?,
           draft_text = ?, draft_chips_json = ?, queued_prompts_json = ?,
           status = ?, unread = ?, pinned = ?, archived = ?, updated_at = ?
          WHERE id = ?`,
@@ -404,6 +413,7 @@ export class SmolCodeStore {
         next.mainModel,
         next.fastModel,
         next.effort,
+        thinkingParam,
         next.approvalPolicy,
         next.draftText,
         JSON.stringify(next.draftChips ?? []),

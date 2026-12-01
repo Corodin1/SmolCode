@@ -1724,4 +1724,212 @@ describe('4-Stage AgentOrchestrator integration (mock Ollama server)', () => {
     orch.dispose();
     store.close();
   });
+
+  it('recovers from deferred-action prose on <=9B models, injects tail Working State, prunes swarm tools, and honors Thinking toggle', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-small-opt-'));
+    const blobDir = mkdtempSync(join(tmpdir(), 'smolcode-small-blobs-'));
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    const mathFile = join(dir, 'src/math.ts');
+    writeFileSync(
+      mathFile,
+      'export function add(a: number, b: number) {\n  return a - b;\n}\n',
+      'utf8',
+    );
+
+    const capturedPayloads: Array<{
+      think?: boolean;
+      toolNames: string[];
+      lastUserContent: string;
+    }> = [];
+    let callIdx = 0;
+
+    const server: Server = createServer((req, res) => {
+      if (req.url === '/api/show') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            capabilities: ['tools', 'thinking'],
+            model_info: { 'qwen3.context_length': 32768 },
+          }),
+        );
+        return;
+      }
+      if (req.url === '/api/generate') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ done: true }));
+        return;
+      }
+      if (req.url === '/api/chat') {
+        let body = '';
+        req.on('data', (c) => (body += String(c)));
+        req.on('end', () => {
+          callIdx += 1;
+          const parsed = JSON.parse(body) as {
+            think?: boolean;
+            tools?: Array<{ function: { name: string } }>;
+            messages: Array<{ role: string; content: string }>;
+          };
+          const userMsgs = parsed.messages.filter((m) => m.role === 'user');
+          capturedPayloads.push({
+            think: parsed.think,
+            toolNames: (parsed.tools ?? []).map((t) => t.function.name),
+            lastUserContent: userMsgs[userMsgs.length - 1]?.content ?? '',
+          });
+
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+
+          if (callIdx === 1) {
+            // Step 1: Model outputs deferred-action prose with 0 tool calls ("Let me inspect...")
+            res.write(
+              JSON.stringify({
+                message: {
+                  role: 'assistant',
+                  content: 'Let me inspect src/math.ts to see how add is implemented.',
+                },
+                done: false,
+              }) + '\n',
+            );
+          } else if (callIdx === 2) {
+            // Step 2: Recovered into actual read_range call
+            res.write(
+              JSON.stringify({
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      function: {
+                        name: 'read_range',
+                        arguments: { filePath: 'src/math.ts', startLine: 1, endLine: 20 },
+                      },
+                    },
+                  ],
+                },
+                done: false,
+              }) + '\n',
+            );
+          } else if (callIdx === 3) {
+            // Step 3: Sees tail Working State with extracted finding, applies patch_file
+            res.write(
+              JSON.stringify({
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      function: {
+                        name: 'patch_file',
+                        arguments: {
+                          filePath: 'src/math.ts',
+                          oldText: '  return a - b;',
+                          newText: '  return a + b;',
+                        },
+                      },
+                    },
+                  ],
+                },
+                done: false,
+              }) + '\n',
+            );
+          } else {
+            res.write(
+              JSON.stringify({
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    {
+                      function: {
+                        name: 'finish_turn',
+                        arguments: { summary: 'Fixed add() in src/math.ts.' },
+                      },
+                    },
+                  ],
+                },
+                done: false,
+              }) + '\n',
+            );
+          }
+
+          res.write(
+            JSON.stringify({
+              done: true,
+              prompt_eval_count: 100,
+              prompt_eval_duration: 10_000_000,
+              eval_count: 20,
+              eval_duration: 10_000_000,
+            }) + '\n',
+          );
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    cleanups.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => rmSync(blobDir, { recursive: true, force: true }),
+    );
+
+    const store = new SmolCodeStore(':memory:');
+    store.updateSettings({
+      ollamaBaseUrl: baseUrl,
+      defaultMainModel: 'qwen3.5:9b',
+      defaultFastModel: 'qwen3.5:9b',
+    });
+    const ollama = new OllamaClient(baseUrl);
+    const orch = new AgentOrchestrator(
+      store,
+      new SnapshotManager(store, blobDir),
+      ollama,
+      new VramScheduler(ollama),
+      new TreeSitterService(),
+    );
+    const proj = store.upsertProject({ name: 'small-opt', rootPath: dir });
+    const thread = store.createThread({
+      projectId: proj.id,
+      title: 'Small model test',
+      interactionMode: 'build',
+      mainModel: 'qwen3.5:9b',
+      fastModel: 'qwen3.5:9b',
+      effort: 'high',
+      approvalPolicy: 'auto',
+      draftText: '',
+      draftChips: [],
+      status: 'idle',
+      unread: false,
+      pinned: false,
+    });
+
+    // Prompt contains "audit" at high effort -> <=9B model still must NOT receive swarm tools
+    await orch.runUserTurn({
+      threadId: thread.id,
+      content: 'Audit and fix the bug in the math module',
+    });
+
+    const turns = store.listTurns(thread.id);
+    const assistantTurn = turns.find((t) => t.role === 'assistant');
+    expect(assistantTurn?.content).toBe('Fixed add() in src/math.ts.');
+    expect(readFileSync(mathFile, 'utf8')).toContain('return a + b;');
+
+    // Step 1 did not exit prematurely on "Let me inspect..."; took 4 calls total
+    expect(capturedPayloads.length).toBeGreaterThanOrEqual(4);
+    expect(capturedPayloads[0].think).toBe(false);
+    expect(capturedPayloads[0].toolNames).not.toContain('swarm_init');
+    expect(capturedPayloads[0].toolNames).not.toContain('spawn_subagent');
+    // Step 3+ sees tail Working State with extracted add finding
+    expect(capturedPayloads[2].lastUserContent).toContain('## Working State');
+    expect(capturedPayloads[2].lastUserContent).toContain('add');
+
+    orch.dispose();
+    store.close();
+  });
 });

@@ -108,9 +108,14 @@ import { runObscuraLookup } from '../tools/web-tools';
 import { LoopGuard, normalizeGuardPath, type LoopGuardResult } from './loop-guard';
 import { coalesceRangeBatch, TurnReadCache } from './read-cache';
 import {
+  extractFindingsFromToolResult,
+  recordLedgerFinding,
+} from './working-memory';
+import {
   buildHeuristicThreadTitle,
   extractFallbackToolCalls,
   isProceedApprovalPrompt,
+  looksLikeDeferredActionProse,
   looksLikeProseQuestions,
   normalizeToolArguments,
   parseStructuredPlanFromProse,
@@ -126,6 +131,7 @@ interface ZoneACache {
   inferenceProvider: InferenceProvider;
   toolSystem: ResolvedToolSystem;
   compactTier: boolean;
+  smallLocalTier: boolean;
   interactionMode: ThreadRecord['interactionMode'];
   effort: ThreadRecord['effort'];
   mainModel: string;
@@ -682,7 +688,6 @@ export class AgentOrchestrator {
     this.activeControllers.set(thread.id, ac);
     const settings = this.store.getSettings();
     const profile = getEffortProfile(thread.effort);
-    const loopGuard = new LoopGuard();
     const readCache = new TurnReadCache();
 
     const ledger: WorkingMemoryLedger = {
@@ -691,6 +696,7 @@ export class AgentOrchestrator {
       modifiedFiles: [],
       activeErrors: [],
       verifiedChecks: [],
+      findings: [],
     };
 
     const toolLogs: ToolCallLog[] = [];
@@ -787,13 +793,14 @@ export class AgentOrchestrator {
         ? await this.getModelInfo(resolvedMainModel, activeProvider)
         : undefined;
       const toolsCapable = mainModelInfo?.capabilities.tools !== false;
-      const { toolSystem, compactTier } = resolveEffectiveToolSystem({
+      const { toolSystem, compactTier, smallLocalTier } = resolveEffectiveToolSystem({
         requestedMode: requestedToolSystem,
         modelName: resolvedMainModel,
         provider: activeProvider,
         modelInfo: mainModelInfo,
         toolsCapable,
       });
+      const loopGuard = new LoopGuard({ compactMode: smallLocalTier });
       const hasSwarmSkill =
         params.chips.some(
           (c) =>
@@ -802,18 +809,22 @@ export class AgentOrchestrator {
         ) || /(?:^|\s)\/swarm\b/i.test(params.userPrompt);
       const enableSubagents =
         hasSwarmSkill ||
-        thread.effort === 'high' ||
-        thread.effort === 'xhigh' ||
-        /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
-          params.userPrompt,
-        );
+        (!smallLocalTier &&
+          (thread.effort === 'high' ||
+            thread.effort === 'xhigh' ||
+            /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
+              params.userPrompt,
+            )));
       const webLookupEnabled = settings.webLookupEnabled !== false;
       const activePlanEntry =
         thread.interactionMode === 'build' ? this.findLatestApprovedPlan(thread.id) : null;
       const hasActivePlan = Boolean(activePlanEntry);
       const structureVersion = this.indexer.getStructureVersion(workdir);
       const availableSkills = discoverSkills(params.projectRoot);
-      const skillCatalog = formatSkillCatalogForPrompt(availableSkills, compactTier ? 900 : 1600);
+      const skillCatalog = formatSkillCatalogForPrompt(
+        availableSkills,
+        compactTier ? 600 : smallLocalTier ? 1000 : 1600,
+      );
       const skillsHash = createHash('sha1').update(skillCatalog).digest('hex').slice(0, 12);
       const agentsPrompt = loadWorkspaceAgentsPrompt(params.projectRoot);
       const agentsHash = createHash('sha1').update(agentsPrompt).digest('hex').slice(0, 12);
@@ -841,6 +852,8 @@ export class AgentOrchestrator {
         hasImageGenSkill,
         toolSystem,
         compactTier,
+        smallLocalTier,
+        hasSwarmSkill,
         enableSubagents,
       });
       const toolsHash = createHash('sha1')
@@ -858,6 +871,7 @@ export class AgentOrchestrator {
         zoneA.inferenceProvider !== activeProvider ||
         zoneA.toolSystem !== toolSystem ||
         zoneA.compactTier !== compactTier ||
+        zoneA.smallLocalTier !== smallLocalTier ||
         zoneA.interactionMode !== thread.interactionMode ||
         zoneA.effort !== thread.effort ||
         zoneA.mainModel !== resolvedMainModel ||
@@ -871,7 +885,11 @@ export class AgentOrchestrator {
         zoneA.hasActivePlan !== hasActivePlan ||
         zoneA.enableSubagents !== enableSubagents
       ) {
-        const skeleton = buildAstRepoSkeleton(index, [], compactTier ? 3000 : 4600);
+        const skeleton = buildAstRepoSkeleton(
+          index,
+          [],
+          compactTier ? 2000 : smallLocalTier ? 2800 : 4600,
+        );
         tokensSavedByAst += skeleton.estimatedTokensSaved;
         const nonToolFallbackGuide = toolsCapable
           ? undefined
@@ -896,12 +914,14 @@ export class AgentOrchestrator {
           toolSystem,
           codemodeGuide,
           compactTier,
+          smallLocalTier,
         });
         zoneA = {
           ...built,
           inferenceProvider: activeProvider,
           toolSystem,
           compactTier,
+          smallLocalTier,
           interactionMode: thread.interactionMode,
           effort: thread.effort,
           mainModel: resolvedMainModel,
@@ -976,6 +996,14 @@ export class AgentOrchestrator {
             prefetchedSlices.push(slice.output);
             tokensSavedByAst += slice.tokensSavedApprox;
             ledger.inspectedSymbols.push(`${chip.filePath}::${chip.symbolName}`);
+            recordLedgerFinding(
+              ledger,
+              extractFindingsFromToolResult({
+                toolName: 'read_symbol',
+                args: { filePath: chip.filePath, symbolName: chip.symbolName },
+                output: slice.output,
+              }),
+            );
             prefetchedFiles.add(chip.filePath);
             readCache.recordSymbol({
               filePath: chip.filePath,
@@ -1009,6 +1037,14 @@ export class AgentOrchestrator {
             prefetchedSlices.push(slice.output);
             tokensSavedByAst += slice.tokensSavedApprox;
             ledger.inspectedSymbols.push(`${chip.filePath}:L${slice.startLine}-${slice.endLine}`);
+            recordLedgerFinding(
+              ledger,
+              extractFindingsFromToolResult({
+                toolName: 'read_range',
+                args: { filePath: chip.filePath, startLine: slice.startLine, endLine: slice.endLine },
+                output: slice.output,
+              }),
+            );
             prefetchedFiles.add(chip.filePath);
             readCache.recordRange({
               filePath: chip.filePath,
@@ -1043,6 +1079,14 @@ export class AgentOrchestrator {
           prefetchedSlices.push(slice.output);
           tokensSavedByAst += slice.tokensSavedApprox;
           ledger.inspectedSymbols.push(`${seedPath}:L${slice.startLine}-${slice.endLine}`);
+          recordLedgerFinding(
+            ledger,
+            extractFindingsFromToolResult({
+              toolName: 'read_range',
+              args: { filePath: seedPath, startLine: slice.startLine, endLine: slice.endLine },
+              output: slice.output,
+            }),
+          );
           prefetchedFiles.add(seedPath);
           readCache.recordRange({
             filePath: seedPath,
@@ -1107,6 +1151,14 @@ export class AgentOrchestrator {
                 tokensSavedByAst += res.tokensSavedApprox;
                 prefetchedFiles.add(tgt.filePath);
                 ledger.inspectedSymbols.push(`${tgt.filePath}::${tgt.symbolName}`);
+                recordLedgerFinding(
+                  ledger,
+                  extractFindingsFromToolResult({
+                    toolName: 'read_symbol',
+                    args: { filePath: tgt.filePath, symbolName: tgt.symbolName },
+                    output: res.output,
+                  }),
+                );
                 readCache.recordSymbol({
                   filePath: tgt.filePath,
                   symbolName: tgt.symbolName,
@@ -1135,6 +1187,14 @@ export class AgentOrchestrator {
                 tokensSavedByAst += res.tokensSavedApprox;
                 prefetchedFiles.add(tgt.filePath);
                 ledger.inspectedSymbols.push(`${tgt.filePath}:L${res.startLine}-${res.endLine}`);
+                recordLedgerFinding(
+                  ledger,
+                  extractFindingsFromToolResult({
+                    toolName: 'read_range',
+                    args: { filePath: tgt.filePath, startLine: res.startLine, endLine: res.endLine },
+                    output: res.output,
+                  }),
+                );
                 readCache.recordRange({
                   filePath: tgt.filePath,
                   startLine: res.startLine,
@@ -1354,6 +1414,7 @@ export class AgentOrchestrator {
         fastModel: resolvedFastModel,
         mainModel: resolvedMainModel,
         effort: thread.effort,
+        thinkingEnabled: thread.thinkingEnabled,
         settings,
         modelInfo: mainModelInfo,
         requiredTokens: estimatedSeedTokens + 1500,
@@ -1435,6 +1496,8 @@ export class AgentOrchestrator {
       let questionAskedInTurn = false;
       let planEnforcementNudges = 0;
       let emptyResponseNudges = 0;
+      let intentRecoveryNudges = 0;
+      let currentActionNudge: string | undefined;
       let turnThinkOverride: boolean | undefined;
       let anyColdReload = false;
       let stepCount = 0;
@@ -1459,6 +1522,15 @@ export class AgentOrchestrator {
         const steered = this.steeringQueues.get(thread.id);
         const steeringNotes = steered && steered.length > 0 ? [...steered] : undefined;
 
+        if (activePlanEntry) {
+          const latestPlan = this.findLatestApprovedPlan(thread.id)?.plan;
+          const activeStep =
+            latestPlan?.steps.find((s) => s.status === 'in_progress') ??
+            latestPlan?.steps.find((s) => s.status === 'pending');
+          ledger.currentStepHint = activeStep ? `${activeStep.id}: ${activeStep.title}` : undefined;
+        }
+        ledger.readOnlyStreak = loopGuard.getReadOnlyStreak();
+
         let packed = packThreeZoneContext({
           immutableSystemPrompt: zoneA.systemPrompt,
           prefixHash: zoneA.prefixHash,
@@ -1473,6 +1545,7 @@ export class AgentOrchestrator {
           steps,
           numCtx: currentNumCtx,
           steeringNotes,
+          actionNudge: currentActionNudge,
         });
 
         // Dynamically scale local num_ctx upward when steps approach current bucket and model/VRAM supports it
@@ -1489,6 +1562,7 @@ export class AgentOrchestrator {
             fastModel: resolvedFastModel,
             mainModel: resolvedMainModel,
             effort: thread.effort,
+            thinkingEnabled: thread.thinkingEnabled,
             settings,
             modelInfo: mainModelInfo,
             requiredTokens: packed.activeContextTokens + 1024,
@@ -1513,6 +1587,7 @@ export class AgentOrchestrator {
               steps,
               numCtx: currentNumCtx,
               steeringNotes,
+              actionNudge: currentActionNudge,
             });
           }
         }
@@ -1636,6 +1711,7 @@ export class AgentOrchestrator {
             steps,
             numCtx: tighterBudget,
             steeringNotes,
+            actionNudge: currentActionNudge,
           });
           packed = emergencyPacked;
           stepThinking = '';
@@ -1683,7 +1759,7 @@ export class AgentOrchestrator {
           resp.thinking.trim().length > 0
         ) {
           consecutiveThinkExhaustions += 1;
-          if (consecutiveThinkExhaustions >= 2 && effectiveThink) {
+          if ((smallLocalTier || consecutiveThinkExhaustions >= 2) && effectiveThink) {
             turnThinkOverride = false;
           }
           const nudgeTagFilter = createTagFilter();
@@ -1824,6 +1900,28 @@ export class AgentOrchestrator {
             }
           }
 
+          // Guard against deferred-action prose ("Let me inspect X...") with 0 tool calls on small models
+          if (
+            !finalAnswer &&
+            looksLikeDeferredActionProse(cleanedAssistantContent) &&
+            intentRecoveryNudges < 2
+          ) {
+            intentRecoveryNudges += 1;
+            steps.push({
+              id: randomUUID(),
+              assistantContent: cleanedAssistantContent.trim(),
+              assistantThinking: stepThinking,
+              ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
+              followUpUserPrompt:
+                thread.interactionMode === 'plan'
+                  ? 'You described your next step in prose without calling a tool. Emit the actual tool call now (read_range, repo_search, request_user_input, or propose_plan).'
+                  : 'You described your next step in prose without calling a tool. Emit the actual tool call now (e.g. read_range, patch_file, create_file, run_command, or finish_turn).',
+              toolCalls: [],
+            });
+            finalAnswer = '';
+            continue;
+          }
+
           // Guard against premature empty exit after tool steps without a response
           if (!finalAnswer && !cleanedAssistantContent.trim() && emptyResponseNudges < 1) {
             emptyResponseNudges += 1;
@@ -1894,6 +1992,7 @@ export class AgentOrchestrator {
 
         let finishRequested: { summary: string } | null = null;
         let stepHadError = false;
+        const stepStartMutationEpoch = loopGuard.getMutationEpoch();
 
         // Normalize arguments before LoopGuard & execution
         const normalizedCalls = allCalls.map((tc) => {
@@ -2157,6 +2256,15 @@ export class AgentOrchestrator {
                 if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
                   stepItem.followUpUserPrompt = outcomeCheck.reason;
                 }
+                recordLedgerFinding(
+                  ledger,
+                  extractFindingsFromToolResult({
+                    toolName: tc.name,
+                    args: effectiveArgs,
+                    output: errMsg,
+                    isError: true,
+                  }),
+                );
                 stepItem.toolCalls.push({
                   ...(tc.id ? { callId: tc.id } : {}),
                   ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
@@ -2194,6 +2302,15 @@ export class AgentOrchestrator {
                 if (outcomeCheck.action === 'escalate' && outcomeCheck.reason) {
                   stepItem.followUpUserPrompt = outcomeCheck.reason;
                 }
+                recordLedgerFinding(
+                  ledger,
+                  extractFindingsFromToolResult({
+                    toolName: tc.name,
+                    args: effectiveArgs,
+                    output: execResult.output,
+                    isError: Boolean(execResult.isError),
+                  }),
+                );
                 stepItem.toolCalls.push({
                   ...(tc.id ? { callId: tc.id } : {}),
                   ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
@@ -2408,6 +2525,16 @@ export class AgentOrchestrator {
               };
             }
 
+            recordLedgerFinding(
+              ledger,
+              extractFindingsFromToolResult({
+                toolName: tc.name,
+                args: tc.arguments,
+                output: execResult.output,
+                isError: Boolean(execResult.isError),
+              }),
+            );
+
             stepItem.toolCalls.push({
               ...(tc.id ? { callId: tc.id } : {}),
               ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
@@ -2454,6 +2581,22 @@ export class AgentOrchestrator {
         }
 
         steps.push(stepItem);
+
+        const hadStepMutation = loopGuard.getMutationEpoch() > stepStartMutationEpoch;
+        const spinCheck = loopGuard.recordStepProgress({
+          toolNames: stepItem.toolCalls.map((t) => t.name),
+          hadMutation: hadStepMutation,
+          hadPlanOrQuestion: stepItem.toolCalls.some(
+            (t) => t.name === 'propose_plan' || t.name === 'request_user_input',
+          ),
+          hadFinish: Boolean(finishRequested),
+          inspectedFiles: ledger.inspectedSymbols,
+        });
+        currentActionNudge = spinCheck.action === 'nudge' ? spinCheck.reason : undefined;
+        ledger.readOnlyStreak = spinCheck.streak;
+        if (stepItem.toolCalls.length > 0) {
+          intentRecoveryNudges = 0;
+        }
 
         if (finalAnswer) break;
 

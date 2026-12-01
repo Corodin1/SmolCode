@@ -22,6 +22,7 @@ const CLOUD_PROVIDERS: CloudProvider[] = [
   'anthropic',
   'deepseek',
   'gemini',
+  'mistral',
   'openai',
   'openrouter',
 ];
@@ -259,11 +260,15 @@ export class InferenceRouter {
               ? /gemini-2\.5|gemini-3|gemini-4|thinking/i.test(lower)
               : provider === 'deepseek'
                 ? lower.includes('reasoner') || lower.includes('r1') || lower.includes('v4')
-                : /^(o1|o3|o4|gpt-5|gpt-6)/i.test(lower),
+                : provider === 'mistral'
+                  ? /magistral|reasoning/i.test(lower)
+                  : /^(o1|o3|o4|gpt-5|gpt-6)/i.test(lower),
         vision:
           provider === 'anthropic' ||
           provider === 'gemini' ||
           provider === 'openrouter' ||
+          (provider === 'mistral' &&
+            /(pixtral|mistral-large|mistral-medium|mistral-small|magistral|ministral)/i.test(lower)) ||
           (provider === 'openai' && /(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|vision)/i.test(lower)),
       },
       contextLength: inferCloudContextLength(provider, modelName),

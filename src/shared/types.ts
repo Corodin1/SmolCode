@@ -8,7 +8,13 @@ export type VramScheduleMode = 'stage-batched' | 'cpu-pin-fast' | 'strict-role-s
 
 export type LocalOpenAiPreset = 'llamacpp' | 'lmstudio' | 'vllm' | 'custom-local';
 
-export type CloudProvider = 'anthropic' | 'deepseek' | 'gemini' | 'openai' | 'openrouter';
+export type CloudProvider =
+  | 'anthropic'
+  | 'deepseek'
+  | 'gemini'
+  | 'mistral'
+  | 'openai'
+  | 'openrouter';
 
 export type InferenceProvider = 'local' | LocalOpenAiPreset | CloudProvider;
 
@@ -224,6 +230,7 @@ export interface ThreadRecord {
   mainModel: string;
   fastModel: string;
   effort: EffortLevel;
+  thinkingEnabled?: boolean;
   approvalPolicy: ApprovalPolicy;
   draftText: string;
   draftChips: ComposerChip[];
@@ -460,6 +467,9 @@ export interface WorkingMemoryLedger {
   modifiedFiles: string[];
   activeErrors: string[];
   verifiedChecks: string[];
+  findings?: string[];
+  currentStepHint?: string;
+  readOnlyStreak?: number;
 }
 
 export interface TelemetrySnapshot {

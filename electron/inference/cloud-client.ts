@@ -19,6 +19,7 @@ export const DEFAULT_CLOUD_BASE_URLS: Record<CloudProvider, string> = {
   openai: 'https://api.openai.com/v1',
   deepseek: 'https://api.deepseek.com',
   gemini: 'https://generativelanguage.googleapis.com/v1beta',
+  mistral: 'https://api.mistral.ai/v1',
   openrouter: 'https://openrouter.ai/api/v1',
 };
 
@@ -34,10 +35,16 @@ export interface RawCloudModelMetadata {
   context_length?: number;
   context_window?: number;
   max_model_len?: number;
+  max_context_length?: number;
   input_token_limit?: number;
   max_input_tokens?: number;
   inputTokenLimit?: number;
   top_provider?: { context_length?: number };
+  capabilities?: {
+    completion_chat?: boolean;
+    function_calling?: boolean;
+    vision?: boolean;
+  };
 }
 
 function parseExplicitContextTag(lowerId: string): number | null {
@@ -71,6 +78,7 @@ export function inferCloudContextLength(
     rawMeta?.context_length,
     rawMeta?.context_window,
     rawMeta?.max_model_len,
+    rawMeta?.max_context_length,
     rawMeta?.max_input_tokens,
     rawMeta?.input_token_limit,
     rawMeta?.top_provider?.context_length,
@@ -105,6 +113,19 @@ export function inferCloudContextLength(
     return 131_072;
   }
 
+  if (
+    provider === 'mistral' ||
+    lower.includes('mistral') ||
+    lower.includes('codestral') ||
+    lower.includes('devstral') ||
+    lower.includes('magistral')
+  ) {
+    if (/codestral|devstral|mistral-(?:large|medium)-25/i.test(lower)) {
+      return 256_000;
+    }
+    return 131_072;
+  }
+
   // OpenAI & OpenRouter fallback heuristics
   if (/gpt-(?:5\.5|5\.6|6)|gpt-4\.1/i.test(lower)) return 1_000_000;
   if (/gpt-5/i.test(lower)) return 400_000;
@@ -117,7 +138,7 @@ function isOpenAiReasoningModel(modelId: string): boolean {
 }
 
 function isNonChatModelId(id: string): boolean {
-  return /(embedding|whisper|tts|dall-e|moderation|realtime|audio|transcribe|sora|babbage|davinci|gpt-image|chatgpt-image|imagen|veo|aqa|robotics)/i.test(
+  return /(embedding|-embed|mistral-ocr|voxtral|whisper|tts|dall-e|moderation|realtime|audio|transcribe|sora|babbage|davinci|gpt-image|chatgpt-image|imagen|veo|aqa|robotics)/i.test(
     id,
   );
 }
@@ -142,6 +163,16 @@ function scoreModelOrder(provider: CloudProvider, id: string): number {
     if (lower === 'deepseek-chat') return 0;
     if (lower === 'deepseek-reasoner') return 1;
     return 5;
+  }
+  if (provider === 'mistral') {
+    if (lower.includes('devstral')) return 0;
+    if (lower.includes('codestral')) return 1;
+    if (lower.includes('mistral-large')) return 2;
+    if (lower.includes('magistral')) return 3;
+    if (lower.includes('mistral-medium')) return 4;
+    if (lower.includes('mistral-small')) return 5;
+    if (lower.includes('ministral')) return 6;
+    return 8;
   }
   if (provider === 'openrouter') {
     if (lower.includes('anthropic/claude')) return 0;
@@ -646,7 +677,7 @@ export class CloudClient {
       return items;
     }
 
-    // OpenAI, DeepSeek, and OpenRouter share /models with Bearer auth
+    // OpenAI, DeepSeek, Mistral, and OpenRouter share /models with Bearer auth
     const res = await fetch(`${base}/models`, {
       headers: {
         Authorization: `Bearer ${key}`,
@@ -660,16 +691,23 @@ export class CloudClient {
       data?: Array<{ id: string } & RawCloudModelMetadata>;
     };
     const items = (data.data ?? [])
-      .filter((m) => m.id && !isNonChatModelId(m.id))
+      .filter(
+        (m) =>
+          m.id &&
+          !isNonChatModelId(m.id) &&
+          m.capabilities?.completion_chat !== false,
+      )
       .map((m): OllamaModelInfo => {
         const id = m.id;
         const lower = id.toLowerCase();
         const isThinking =
           provider === 'deepseek'
             ? lower.includes('reasoner') || lower.includes('r1') || lower.includes('v4')
-            : provider === 'openrouter'
-              ? /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking)/i.test(lower)
-              : isOpenAiReasoningModel(id);
+            : provider === 'mistral'
+              ? /magistral|reasoning/i.test(lower)
+              : provider === 'openrouter'
+                ? /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking)/i.test(lower)
+                : isOpenAiReasoningModel(id);
         return {
           name: id,
           displayName: id,
@@ -678,10 +716,15 @@ export class CloudClient {
           parameterSize: 'Cloud',
           quantizationLevel: 'API',
           capabilities: {
-            tools: true,
+            tools: m.capabilities?.function_calling ?? true,
             thinking: isThinking,
             vision:
               provider === 'openrouter' ||
+              (provider === 'mistral' &&
+                (m.capabilities?.vision ??
+                  /(pixtral|mistral-large|mistral-medium|mistral-small|magistral|ministral)/i.test(
+                    lower,
+                  ))) ||
               (provider === 'openai' &&
                 /(gpt-4o|gpt-4\.1|gpt-5|gpt-6|o3|o4|vision)/i.test(lower)),
           },
@@ -719,7 +762,7 @@ export class CloudClient {
   }
 
   private async streamOpenAiCompatible(
-    provider: 'openai' | 'deepseek' | 'openrouter',
+    provider: 'openai' | 'deepseek' | 'mistral' | 'openrouter',
     base: string,
     apiKey: string,
     req: OllamaChatRequest,
@@ -734,6 +777,10 @@ export class CloudClient {
         (req.think !== false && /reasoner|r1|v4/i.test(req.model)));
     const formattedMessages = this.formatOpenAiMessages(req.messages, {
       ensureReasoningOnToolCalls: isDeepSeekThinking,
+      includeReasoningInMessages:
+        provider === 'deepseek' || provider === 'openrouter',
+      strictAlphanumericToolIds: provider === 'mistral',
+      emptyAssistantContent: provider === 'mistral' ? '' : null,
     });
     const isReasoning =
       provider === 'openai' && isOpenAiReasoningModel(req.model);
@@ -845,7 +892,14 @@ export class CloudClient {
           error?: { message?: string } | string;
           choices?: Array<{
             delta?: {
-              content?: string | null;
+              content?:
+                | string
+                | Array<{
+                    type?: string;
+                    text?: string;
+                    thinking?: Array<{ type?: string; text?: string }>;
+                  }>
+                | null;
               reasoning_content?: string | null;
               reasoning?: string | null;
               tool_calls?: Array<{
@@ -896,10 +950,26 @@ export class CloudClient {
           thinking += reasoningDelta;
           req.onThinkingDelta?.(reasoningDelta);
         }
-        if (delta.content) {
+        if (typeof delta.content === 'string' && delta.content) {
           if (firstTokenAt === null) firstTokenAt = Date.now();
           content += delta.content;
           req.onContentDelta?.(delta.content);
+        } else if (Array.isArray(delta.content)) {
+          for (const part of delta.content) {
+            if (part?.type === 'thinking' && Array.isArray(part.thinking)) {
+              for (const tp of part.thinking) {
+                if (tp?.text) {
+                  if (firstTokenAt === null) firstTokenAt = Date.now();
+                  thinking += tp.text;
+                  req.onThinkingDelta?.(tp.text);
+                }
+              }
+            } else if (part?.type === 'text' && part.text) {
+              if (firstTokenAt === null) firstTokenAt = Date.now();
+              content += part.text;
+              req.onContentDelta?.(part.text);
+            }
+          }
         }
         if (delta.tool_calls) {
           if (firstTokenAt === null) firstTokenAt = Date.now();
@@ -1001,10 +1071,28 @@ export class CloudClient {
 
   private formatOpenAiMessages(
     messages: OllamaChatMessage[],
-    opts?: { ensureReasoningOnToolCalls?: boolean },
+    opts?: {
+      ensureReasoningOnToolCalls?: boolean;
+      includeReasoningInMessages?: boolean;
+      strictAlphanumericToolIds?: boolean;
+      emptyAssistantContent?: '' | null;
+    },
   ): Array<Record<string, unknown>> {
     const out: Array<Record<string, unknown>> = [];
     let pendingToolIds: string[] = [];
+    const toolIdMap = new Map<string, string>();
+    let mistralSeq = 0;
+
+    const normalizeToolId = (rawId: string): string => {
+      if (!opts?.strictAlphanumericToolIds) return rawId;
+      if (/^[a-zA-Z0-9]{9}$/.test(rawId)) return rawId;
+      const existing = toolIdMap.get(rawId);
+      if (existing) return existing;
+      mistralSeq += 1;
+      const generated = `mc${mistralSeq.toString(36).padStart(7, '0')}`.slice(0, 9);
+      toolIdMap.set(rawId, generated);
+      return generated;
+    };
 
     const flushPendingToolCalls = () => {
       while (pendingToolIds.length > 0) {
@@ -1023,8 +1111,10 @@ export class CloudClient {
         if (pendingToolIds.length === 0) {
           continue;
         }
-        const matchedIdx =
-          m.tool_call_id ? pendingToolIds.indexOf(m.tool_call_id) : -1;
+        const candidateId = m.tool_call_id
+          ? normalizeToolId(m.tool_call_id)
+          : undefined;
+        const matchedIdx = candidateId ? pendingToolIds.indexOf(candidateId) : -1;
         const resolvedId =
           matchedIdx !== -1
             ? pendingToolIds.splice(matchedIdx, 1)[0]
@@ -1041,7 +1131,7 @@ export class CloudClient {
 
       if (m.role === 'assistant') {
         const toolCalls = m.tool_calls?.map((tc, i) => ({
-          id: tc.id || `call_${msgIdx}_${i}`,
+          id: normalizeToolId(tc.id || `call_${msgIdx}_${i}`),
           type: 'function',
           function: {
             name: tc.function.name,
@@ -1055,15 +1145,23 @@ export class CloudClient {
           pendingToolIds = toolCalls.map((tc) => tc.id);
         }
         const hasToolCalls = Boolean(toolCalls && toolCalls.length > 0);
-        const reasoningField =
-          m.reasoning_content !== undefined
+        const includeReasoning = opts?.includeReasoningInMessages ?? true;
+        const reasoningField = !includeReasoning
+          ? {}
+          : m.reasoning_content !== undefined
             ? { reasoning_content: m.reasoning_content }
             : hasToolCalls && opts?.ensureReasoningOnToolCalls
               ? { reasoning_content: '' }
               : {};
+        const emptyContent =
+          opts?.emptyAssistantContent !== undefined
+            ? opts.emptyAssistantContent
+            : hasToolCalls
+              ? null
+              : '';
         out.push({
           role: 'assistant',
-          content: m.content || (hasToolCalls ? null : ''),
+          content: m.content || emptyContent,
           ...reasoningField,
           ...(hasToolCalls ? { tool_calls: toolCalls } : {}),
         });

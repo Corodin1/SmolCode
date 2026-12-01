@@ -210,6 +210,12 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE mcp_servers ADD COLUMN source_path TEXT;
     `,
   },
+  {
+    version: 9,
+    sql: `
+      ALTER TABLE threads ADD COLUMN thinking_enabled INTEGER;
+    `,
+  },
 ];
 
 export function runMigrations(db: DatabaseSync): void {

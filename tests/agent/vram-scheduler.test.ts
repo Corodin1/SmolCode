@@ -105,17 +105,58 @@ describe('VRAM Scheduler & Effort Profiles', () => {
     expect(tinyOpts.options.repeat_penalty).toBeGreaterThan(1);
     expect(tinyOpts.options.num_batch).toBe(512);
 
-    // 9B thinking models get thinking-family sampling (presence_penalty + higher temp)
-    const smallThinkOpts = scheduler.resolveRoleOptions({
+    // <=9.5B local models auto-disable thinking unless explicitly toggled ON by the user
+    const compactAutoOffOpts = scheduler.resolveRoleOptions({
       role: 'main',
       fastModel: 'qwen3.5:9b',
       mainModel: 'qwen3.5:9b',
       effort: 'medium',
       settings: DEFAULT_APP_SETTINGS,
     });
+    expect(compactAutoOffOpts.think).toBe(false);
+    expect(compactAutoOffOpts.options.repeat_penalty).toBeGreaterThanOrEqual(1.1);
+
+    // Explicit thread thinkingEnabled:true on 9B thinking model activates thinking + sampling profile
+    const smallThinkOpts = scheduler.resolveRoleOptions({
+      role: 'main',
+      fastModel: 'qwen3.5:9b',
+      mainModel: 'qwen3.5:9b',
+      effort: 'medium',
+      thinkingEnabled: true,
+      settings: DEFAULT_APP_SETTINGS,
+    });
     expect(smallThinkOpts.think).toBe(true);
     expect(smallThinkOpts.options.presence_penalty).toBe(0.4);
     expect(smallThinkOpts.options.temperature).toBeGreaterThanOrEqual(0.25);
+
+    // >9.5B thinking models auto-enable thinking at medium+ effort when unset
+    const midThinkOpts = scheduler.resolveRoleOptions({
+      role: 'main',
+      fastModel: 'qwen3:14b',
+      mainModel: 'qwen3:14b',
+      effort: 'medium',
+      settings: DEFAULT_APP_SETTINGS,
+    });
+    expect(midThinkOpts.think).toBe(true);
+
+    // Models without thinking capability omit think (undefined) even if toggled on
+    const unsupportedOpts = scheduler.resolveRoleOptions({
+      role: 'main',
+      fastModel: 'llama3.3:70b',
+      mainModel: 'llama3.3:70b',
+      effort: 'high',
+      thinkingEnabled: true,
+      settings: DEFAULT_APP_SETTINGS,
+      modelInfo: {
+        name: 'llama3.3:70b',
+        sizeBytes: 42e9,
+        parameterSize: '70B',
+        quantizationLevel: 'Q4_K_M',
+        capabilities: { tools: true, thinking: false, vision: false },
+        contextLength: 131072,
+      },
+    });
+    expect(unsupportedOpts.think).toBeUndefined();
   });
 
   it('distinguishes distinct nested patch_hashline edits in LoopGuard', () => {

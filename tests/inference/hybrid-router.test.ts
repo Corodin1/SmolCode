@@ -221,7 +221,7 @@ describe('Hybrid Router, Anthropic Cache, LocalOpenAI & Adaptive Policy', () => 
     expect(mainRoute.provider).toBe('anthropic');
     expect(mainRoute.isCloud).toBe(true);
 
-    // Adaptive policy: <=9B local -> smolcode + compactTier, >=14B or cloud -> codemode
+    // Adaptive policy: <=9B local -> smolcode + compactTier, <=14B local -> smolcode + smallLocalTier, >=27B or cloud -> codemode
     expect(
       resolveEffectiveToolSystem({
         requestedMode: 'auto',
@@ -229,7 +229,7 @@ describe('Hybrid Router, Anthropic Cache, LocalOpenAI & Adaptive Policy', () => 
         provider: 'local',
         toolsCapable: true,
       }),
-    ).toEqual({ toolSystem: 'smolcode', compactTier: true });
+    ).toEqual({ toolSystem: 'smolcode', compactTier: true, smallLocalTier: true });
 
     expect(
       resolveEffectiveToolSystem({
@@ -238,7 +238,16 @@ describe('Hybrid Router, Anthropic Cache, LocalOpenAI & Adaptive Policy', () => 
         provider: 'local',
         toolsCapable: true,
       }),
-    ).toEqual({ toolSystem: 'codemode', compactTier: false });
+    ).toEqual({ toolSystem: 'smolcode', compactTier: false, smallLocalTier: true });
+
+    expect(
+      resolveEffectiveToolSystem({
+        requestedMode: 'auto',
+        modelName: 'qwen3:32b',
+        provider: 'local',
+        toolsCapable: true,
+      }),
+    ).toEqual({ toolSystem: 'codemode', compactTier: false, smallLocalTier: false });
 
     expect(
       resolveEffectiveToolSystem({
@@ -247,7 +256,7 @@ describe('Hybrid Router, Anthropic Cache, LocalOpenAI & Adaptive Policy', () => 
         provider: 'anthropic',
         toolsCapable: true,
       }),
-    ).toEqual({ toolSystem: 'codemode', compactTier: false });
+    ).toEqual({ toolSystem: 'codemode', compactTier: false, smallLocalTier: false });
 
     expect(isLocalProvider('llamacpp')).toBe(true);
     expect(isLocalProvider('openrouter')).toBe(false);

@@ -81,6 +81,12 @@ const PROVIDER_CARDS: Array<{
     defaultUrl: 'https://generativelanguage.googleapis.com/v1beta',
   },
   {
+    id: 'mistral',
+    label: 'Mistral AI',
+    subtitle: 'Devstral · Codestral · Large',
+    defaultUrl: 'https://api.mistral.ai/v1',
+  },
+  {
     id: 'openai',
     label: 'OpenAI',
     subtitle: 'GPT / o-series API',
@@ -166,6 +172,7 @@ export function ModelsRoutingTab({
     anthropic: '',
     deepseek: '',
     gemini: '',
+    mistral: '',
     openai: '',
     openrouter: '',
   });

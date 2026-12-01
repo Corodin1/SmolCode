@@ -1,5 +1,6 @@
 import {
   ArrowUp,
+  Brain,
   Check,
   ChevronDown,
   Cloud,
@@ -29,6 +30,7 @@ import type {
   ToolSystemMode,
   VramStatus,
 } from '../../shared/types';
+import { resolveEffectiveThinking } from '../../shared/thinking';
 import { FrostedSurface } from '../Common/FrostedSurface';
 import { Tooltip } from '../Common/Tooltip';
 import { EfficiencyPopover } from '../Thread/EfficiencyPopover';
@@ -99,6 +101,7 @@ const PROVIDER_LABELS: Record<InferenceProvider, string> = {
   anthropic: 'Anthropic',
   deepseek: 'DeepSeek',
   gemini: 'Gemini',
+  mistral: 'Mistral AI',
   openai: 'OpenAI',
   openrouter: 'OpenRouter',
 };
@@ -211,6 +214,14 @@ export function ComposerBar({
   const effortMeta = EFFORT_TIERS.find((e) => e.value === thread.effort) ?? EFFORT_TIERS[1];
   const approvalMeta =
     APPROVAL_OPTIONS.find((a) => a.value === thread.approvalPolicy) ?? APPROVAL_OPTIONS[1];
+  const selectedModelInfo = models.find((m) => m.name === thread.mainModel);
+  const thinkingState = resolveEffectiveThinking({
+    threadThinkingEnabled: thread.thinkingEnabled,
+    effort: thread.effort,
+    modelName: thread.mainModel,
+    provider: selectedModelInfo?.provider ?? inferenceProvider,
+    modelInfo: selectedModelInfo,
+  });
 
   return (
     <div
@@ -644,6 +655,39 @@ export function ComposerBar({
             </FrostedSurface>
           )}
         </div>
+
+        {/* Thinking Mode Toggle Pill (Brain icon + Thinking label, Emil design rules) */}
+        <Tooltip
+          placement="top"
+          label={
+            !thinkingState.supported
+              ? 'Selected model does not support native thinking'
+              : thinkingState.enabled
+                ? 'Thinking ON — click to disable (recommended off for small local models)'
+                : 'Thinking OFF — click to enable reasoning tokens'
+          }
+        >
+          <button
+            type="button"
+            className="codex-pill pressable hover-surface"
+            data-highlighted={thinkingState.enabled}
+            aria-pressed={thinkingState.enabled}
+            disabled={!thinkingState.supported}
+            onClick={() => onUpdateThread({ thinkingEnabled: !thinkingState.enabled })}
+            aria-label="Toggle Thinking mode"
+          >
+            <Brain
+              size={12}
+              style={
+                thinkingState.enabled
+                  ? { color: 'var(--accent-brand)', flexShrink: 0 }
+                  : { flexShrink: 0 }
+              }
+              aria-hidden="true"
+            />
+            <span className="codex-pill-label">Thinking</span>
+          </button>
+        </Tooltip>
 
         {/* Inline Image Aspect Ratio Pill (shown when Create image / /image-gen is active) */}
         {hasImageGenChip && (

@@ -1480,6 +1480,11 @@ describe('SmolCode UI components', () => {
     );
 
     await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Mistral AI/i }));
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ inferenceProvider: 'mistral' });
+
+    await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: /Gemini/i }));
     });
     expect(onSaveSettings).toHaveBeenCalledWith({ inferenceProvider: 'gemini' });
@@ -2038,10 +2043,109 @@ describe('SmolCode UI components', () => {
         vi.advanceTimersByTime(400);
       });
 
-      expect((screen.getByLabelText('Prompt composer') as HTMLTextAreaElement).value).toBe('');
-      expect(onUpdateThread).not.toHaveBeenCalledWith({ draftText: 'First prompt in thread' });
+    expect((screen.getByLabelText('Prompt composer') as HTMLTextAreaElement).value).toBe('');
+    expect(onUpdateThread).not.toHaveBeenCalledWith({ draftText: 'First prompt in thread' });
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('renders Thinking toggle pill with Brain icon, respects model defaults/capability, and updates thinkingEnabled', () => {
+    const onUpdate = vi.fn();
+    const { rerender } = render(
+      <ComposerBar
+        thread={SAMPLE_THREAD}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        latestTelemetry={null}
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={1200}
+        contextBudget={12288}
+        isBusy={false}
+        canSend={true}
+        followUpMode="queue"
+        recording={false}
+        transcribing={false}
+        onToggleFollowUpMode={vi.fn()}
+        onToggleRecording={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onCompactThread={vi.fn()}
+        onUpdateThread={onUpdate}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+
+    // qwen3.5:9b (<=9.5B) defaults Thinking OFF when thinkingEnabled is unset
+    const thinkBtn = screen.getByRole('button', { name: 'Toggle Thinking mode' });
+    expect(thinkBtn).toHaveTextContent('Thinking');
+    expect(thinkBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(thinkBtn).not.toBeDisabled();
+
+    fireEvent.click(thinkBtn);
+    expect(onUpdate).toHaveBeenCalledWith({ thinkingEnabled: true });
+
+    // Explicit thinkingEnabled: true turns the pill ON
+    rerender(
+      <ComposerBar
+        thread={{ ...SAMPLE_THREAD, thinkingEnabled: true }}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        latestTelemetry={null}
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={1200}
+        contextBudget={12288}
+        isBusy={false}
+        canSend={true}
+        followUpMode="queue"
+        recording={false}
+        transcribing={false}
+        onToggleFollowUpMode={vi.fn()}
+        onToggleRecording={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onCompactThread={vi.fn()}
+        onUpdateThread={onUpdate}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Toggle Thinking mode' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Non-thinking model (llama3.3:70b capabilities.thinking=false) disables the pill
+    rerender(
+      <ComposerBar
+        thread={{ ...SAMPLE_THREAD, mainModel: 'llama3.3:70b', thinkingEnabled: true }}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        latestTelemetry={null}
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={1200}
+        contextBudget={12288}
+        isBusy={false}
+        canSend={true}
+        followUpMode="queue"
+        recording={false}
+        transcribing={false}
+        onToggleFollowUpMode={vi.fn()}
+        onToggleRecording={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+        onCompactThread={vi.fn()}
+        onUpdateThread={onUpdate}
+        onSend={vi.fn()}
+        onStop={vi.fn()}
+      />,
+    );
+    const disabledBtn = screen.getByRole('button', { name: 'Toggle Thinking mode' });
+    expect(disabledBtn).toBeDisabled();
+    expect(disabledBtn).toHaveAttribute('aria-pressed', 'false');
   });
 });
