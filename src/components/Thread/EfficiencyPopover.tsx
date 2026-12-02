@@ -62,7 +62,7 @@ export function EfficiencyPopover({
           marginBottom: 10,
         }}
       >
-        <span style={{ fontWeight: 600, fontSize: 12.5 }}>
+        <span style={{ fontWeight: 600, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
           Efficiency, Cache &amp; VRAM HUD
         </span>
         <button
@@ -89,7 +89,7 @@ export function EfficiencyPopover({
       {telemetry ? (
         <div
           className="tabular-nums"
-          style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 'calc(12px * var(--text-scale, 1))' }}
         >
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ color: 'var(--text-secondary)' }}>
@@ -173,7 +173,7 @@ export function EfficiencyPopover({
               style={{
                 display: 'flex',
                 justifyContent: 'space-between',
-                fontSize: 10,
+                fontSize: 'calc(10px * var(--text-scale, 1))',
                 color: 'var(--text-muted)',
                 marginTop: 4,
               }}
@@ -193,7 +193,7 @@ export function EfficiencyPopover({
                 borderRadius: 7,
                 background: 'var(--accent-amber-soft)',
                 color: 'var(--accent-amber)',
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
               }}
             >
               CPU layer spill detected — Adaptive num_ctx will tighten next turn.
@@ -201,7 +201,7 @@ export function EfficiencyPopover({
           )}
         </div>
       ) : (
-        <p style={{ margin: '0 0 8px 0', fontSize: 12, color: 'var(--text-muted)' }}>
+        <p style={{ margin: '0 0 8px 0', fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
           Send a prompt to inspect active context usage, verified cache hit rate, and speed.
         </p>
       )}
@@ -211,7 +211,7 @@ export function EfficiencyPopover({
           marginTop: 10,
           paddingTop: 8,
           borderTop: '1px solid var(--border-subtle)',
-          fontSize: 11.5,
+          fontSize: 'calc(11.5px * var(--text-scale, 1))',
           color: 'var(--text-secondary)',
           display: 'flex',
           flexDirection: 'column',
@@ -239,7 +239,7 @@ export function EfficiencyPopover({
               borderRadius: 7,
               border: '1px solid var(--border-default)',
               background: 'var(--bg-surface)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
               fontWeight: 500,
               color: 'var(--text-primary)',
             }}

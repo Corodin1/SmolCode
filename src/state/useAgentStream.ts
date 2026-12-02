@@ -28,8 +28,19 @@ export function useAgentStream(params: {
       return;
     }
     let cancelled = false;
-    void window.smolcode.listTurns(params.activeThreadId).then((loaded) => {
-      if (!cancelled) setTurns(loaded);
+    const targetId = params.activeThreadId;
+    void window.smolcode.listTurns(targetId).then((loaded) => {
+      if (cancelled) return;
+      setTurns((prev) => {
+        const liveTurns = prev.filter((t) => t.threadId === targetId);
+        if (liveTurns.length === 0) return loaded;
+        const merged = new Map<string, TurnRecord>();
+        for (const t of loaded) merged.set(t.id, t);
+        for (const t of liveTurns) {
+          if (!merged.has(t.id)) merged.set(t.id, t);
+        }
+        return Array.from(merged.values()).sort((a, b) => a.createdAt - b.createdAt);
+      });
     });
     return () => {
       cancelled = true;
@@ -90,6 +101,17 @@ export function useAgentStream(params: {
           setTurns((prev) =>
             prev.map((t) =>
               t.id === ev.turnId ? { ...t, content: t.content + ev.delta } : t,
+            ),
+          );
+        }
+        return;
+      }
+
+      if (ev.type === 'turn_activity') {
+        if (ev.threadId === params.activeThreadId) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === ev.turnId ? { ...t, liveActivity: ev.activity } : t,
             ),
           );
         }
@@ -269,8 +291,12 @@ export function useAgentStream(params: {
     );
   };
 
+  const visibleTurns = params.activeThreadId
+    ? turns.filter((t) => t.threadId === params.activeThreadId)
+    : [];
+
   return {
-    turns: params.activeThreadId ? turns : [],
+    turns: visibleTurns,
     setTurns,
     pendingApprovals,
     clearApproval,

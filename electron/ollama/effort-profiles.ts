@@ -40,9 +40,10 @@ export const EFFORT_PROFILES: Record<EffortLevel, EffortProfile> = {
       '- Keep pre-action reasoning ultra-brief and present a concise final answer.',
     ].join('\n'),
     planDirective: [
-      'Reasoning Mode: LOW (Brief Plan)',
-      '- Produce a short, minimal plan (3-5 concise steps) covering only the essential edits.',
-      '- Keep scope tight; avoid speculative architecture or extra phases.',
+      'Reasoning Mode: LOW (Brief Fundamentals Plan)',
+      '- Outline only the essential fundamentals of what the project should look like: core concept, minimal stack, and 3-4 high-level milestones.',
+      '- Keep reasoning ultra-brief and scope tight; avoid deep abstractions, speculative phases, or file-by-file diffs.',
+      '- Do NOT write files, emit <file_write> tags, or run prep commands before user approval.',
     ].join('\n'),
   },
   medium: {
@@ -66,8 +67,10 @@ export const EFFORT_PROFILES: Record<EffortLevel, EffortProfile> = {
       '- Verify modified files and keep your final summary focused and clear.',
     ].join('\n'),
     planDirective: [
-      'Reasoning Mode: MEDIUM (Balanced Plan)',
-      '- Produce a clear, pragmatic plan (4-7 steps) identifying target files, core changes, and verification checks.',
+      'Reasoning Mode: MEDIUM (Balanced Fundamentals Plan)',
+      '- Outline the fundamentals of what the project should look like: core architecture, primary components/modules, tech stack & data flow, and 4-6 clear milestones.',
+      '- Keep reasoning concise and focused on project shape rather than file-level implementation details.',
+      '- Do NOT write files, emit <file_write> tags, or run prep commands before user approval.',
     ].join('\n'),
   },
   high: {
@@ -91,8 +94,10 @@ export const EFFORT_PROFILES: Record<EffortLevel, EffortProfile> = {
       '- Verify typecheck, lint, and relevant tests before finishing.',
     ].join('\n'),
     planDirective: [
-      'Reasoning Mode: HIGH (Detailed Technical Plan)',
-      '- Trace module dependencies, types, and edge cases; produce a detailed plan with concrete file changes and test coverage.',
+      'Reasoning Mode: HIGH (Detailed System Fundamentals Plan)',
+      '- Outline the system fundamentals in depth: architecture, module boundaries, data models, key user/data flows, error-handling approach, and structured milestones.',
+      '- Inspect only key existing entry points when working inside an existing repo; avoid exhaustive file-by-file scanning or low-level code drafting.',
+      '- Do NOT write files, emit <file_write> tags, or run prep commands before user approval.',
     ].join('\n'),
   },
   xhigh: {
@@ -116,9 +121,10 @@ export const EFFORT_PROFILES: Record<EffortLevel, EffortProfile> = {
       '- Write comprehensive tests (happy paths, boundary cases, and regressions), and perform a careful self-review/cleanup pass before finishing.',
     ].join('\n'),
     planDirective: [
-      'Reasoning Mode: ULTRA (Architecture-Grade Plan)',
+      'Reasoning Mode: ULTRA (Architecture-Grade Fundamentals Plan)',
       '- Clarify open design trade-offs via request_user_input when ambiguous.',
-      '- Produce an exhaustive, multi-phase architectural plan detailing system boundaries, edge cases, failure recovery, polish, and full-suite verification.',
+      '- Produce an exhaustive, architecture-grade blueprint of what the project should look like: system boundaries, core components, stack & contracts, edge cases, failure recovery, and testing/verification milestones.',
+      '- Do NOT write files, emit <file_write> tags, or run prep commands before user approval.',
     ].join('\n'),
   },
 };

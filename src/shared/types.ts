@@ -44,6 +44,7 @@ export interface ProviderKeyStatus {
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ThemePreset =
+  | 'blackHole'
   | 'obsidian'
   | 'midnight'
   | 'graphite'
@@ -105,7 +106,7 @@ export type ThinkingDisplayMode = 'auto' | 'always' | 'collapsed';
 
 export type UiDensity = 'compact' | 'comfortable' | 'spacious';
 
-export type FontSizeScale = 'sm' | 'md' | 'lg';
+export type FontSizeScale = 'sm' | 'md' | 'lg' | number;
 
 export type GlassIntensity = 'off' | 'subtle' | 'rich';
 
@@ -193,11 +194,13 @@ export interface OllamaModelInfo {
   contextLength: number;
   provider?: InferenceProvider;
   displayName?: string;
+  isFree?: boolean;
 }
 
 export interface ProviderModelCatalogResult {
   provider: InferenceProvider;
   models: OllamaModelInfo[];
+  accountTier?: 'free' | 'paid';
   error?: string;
 }
 
@@ -415,6 +418,10 @@ export interface StructuredPlan {
   id: string;
   title: string;
   summary: string;
+  architecture?: string;
+  components?: string[];
+  stack?: string[];
+  designNotes?: string[];
   steps: PlanStep[];
   approved?: boolean;
 }
@@ -528,6 +535,7 @@ export interface TurnRecord {
   content: string;
   chips?: ComposerChip[];
   thinking?: string;
+  liveActivity?: string;
   toolCalls?: ToolCallLog[];
   plan?: StructuredPlan;
   questionPrompt?: UserQuestionPrompt;
@@ -683,6 +691,7 @@ export type AgentStreamEvent =
   | { type: 'turn_created'; threadId: string; turn: TurnRecord }
   | { type: 'thinking_delta'; threadId: string; turnId: string; delta: string }
   | { type: 'content_delta'; threadId: string; turnId: string; delta: string }
+  | { type: 'turn_activity'; threadId: string; turnId: string; activity: string }
   | { type: 'tool_update'; threadId: string; turnId: string; tool: ToolCallLog }
   | { type: 'plan_proposed'; threadId: string; turnId: string; plan: StructuredPlan }
   | { type: 'plan_updated'; threadId: string; turnId: string; plan: StructuredPlan }
@@ -738,6 +747,7 @@ export interface SmolCodeApi {
     mainModel?: string;
     fastModel?: string;
     effort?: EffortLevel;
+    thinkingEnabled?: boolean;
     approvalPolicy?: ApprovalPolicy;
   }): Promise<ThreadRecord>;
   updateThread(threadId: string, patch: Partial<ThreadRecord>): Promise<ThreadRecord>;

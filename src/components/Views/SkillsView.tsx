@@ -172,15 +172,15 @@ export function SkillsView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Thread</span>
           </button>
           <div>
-            <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Skills</h1>
-            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            <h1 style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))', fontWeight: 600 }}>Skills</h1>
+            <p style={{ margin: 0, fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               Loaded from `.smolcode/skills`, `.agents/skills`, `.codex/skills`, `~/.smolcode/skills`, and built-in starters
             </p>
           </div>
@@ -199,7 +199,7 @@ export function SkillsView({
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-surface)',
                 color: 'var(--text-primary)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -223,7 +223,7 @@ export function SkillsView({
               border: 'none',
               background: 'var(--accent-primary)',
               color: 'var(--accent-primary-fg)',
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
               fontWeight: 500,
               display: 'inline-flex',
               alignItems: 'center',
@@ -262,7 +262,7 @@ export function SkillsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <input
@@ -276,7 +276,7 @@ export function SkillsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <input
@@ -290,7 +290,7 @@ export function SkillsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <select
@@ -303,7 +303,7 @@ export function SkillsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             >
               {project && <option value="repo">Workspace</option>}
@@ -322,7 +322,7 @@ export function SkillsView({
               borderRadius: 8,
               border: '1px solid var(--border-default)',
               background: 'var(--bg-canvas)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
             }}
           />
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
@@ -336,7 +336,7 @@ export function SkillsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'transparent',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             >
               Cancel
@@ -352,7 +352,7 @@ export function SkillsView({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -399,7 +399,7 @@ export function SkillsView({
                   border: 'none',
                   background: 'transparent',
                   outline: 'none',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
             </div>
@@ -422,7 +422,7 @@ export function SkillsView({
                         : '1px solid var(--border-subtle)',
                       background: active ? 'var(--accent-brand-soft)' : 'transparent',
                       color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                      fontSize: 11,
+                      fontSize: 'calc(11px * var(--text-scale, 1))',
                       fontWeight: 500,
                       textTransform: 'capitalize',
                     }}
@@ -436,7 +436,7 @@ export function SkillsView({
 
           <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
             {filtered.length === 0 ? (
-              <p style={{ padding: 16, textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
+              <p style={{ padding: 16, textAlign: 'center', fontSize: 'calc(12.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                 No matching skills found.
               </p>
             ) : (
@@ -465,15 +465,15 @@ export function SkillsView({
                     }}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      <span className="mono" style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 600 }}>
                         /{sk.name}
                       </span>
-                      <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>{sk.scope}</span>
+                      <span style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>{sk.scope}</span>
                     </div>
                     {sk.description && (
                       <span
                         style={{
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                           color: 'var(--text-secondary)',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -506,10 +506,10 @@ export function SkillsView({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Sparkles size={16} style={{ color: 'var(--accent-blue)' }} aria-hidden="true" />
-                  <h2 className="mono" style={{ margin: 0, fontSize: 16 }}>
+                  <h2 className="mono" style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))' }}>
                     /{selected.name}
                   </h2>
-                  <span className="codex-pill" style={{ height: 22, fontSize: 11 }}>
+                  <span className="codex-pill" style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                     {selected.scope}
                   </span>
                 </div>
@@ -524,7 +524,7 @@ export function SkillsView({
                       borderRadius: 8,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
@@ -546,7 +546,7 @@ export function SkillsView({
                         border: '1px solid var(--border-subtle)',
                         background: 'transparent',
                         color: 'var(--accent-red)',
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 5,
@@ -567,7 +567,7 @@ export function SkillsView({
                       border: 'none',
                       background: 'var(--accent-primary)',
                       color: 'var(--accent-primary-fg)',
-                      fontSize: 12.5,
+                      fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       fontWeight: 500,
                     }}
                   >
@@ -576,26 +576,26 @@ export function SkillsView({
                 </div>
               </div>
               {selected.description && (
-                <p style={{ margin: '0 0 12px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                <p style={{ margin: '0 0 12px', fontSize: 'calc(13.5px * var(--text-scale, 1))', color: 'var(--text-secondary)' }}>
                   {selected.description}
                 </p>
               )}
               {selected.tags && selected.tags.length > 0 && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                   {selected.tags.map((tag) => (
-                    <span key={tag} className="codex-pill mono" style={{ height: 21, fontSize: 10.5 }}>
+                    <span key={tag} className="codex-pill mono" style={{ height: 21, fontSize: 'calc(10.5px * var(--text-scale, 1))' }}>
                       #{tag}
                     </span>
                   ))}
                 </div>
               )}
-              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 14 }}>
+              <div className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)', marginBottom: 14 }}>
                 {selected.sourcePath}
               </div>
 
               {selected.companionFiles && selected.companionFiles.length > 0 && (
                 <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: 6 }}>
                     Companion Files
                   </div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -615,7 +615,7 @@ export function SkillsView({
 
               {previewResource && (
                 <div style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 600, marginBottom: 4 }} className="mono">
+                  <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', fontWeight: 600, marginBottom: 4 }} className="mono">
                     {previewResource.file}
                   </div>
                   <pre
@@ -626,7 +626,7 @@ export function SkillsView({
                       borderRadius: 10,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-canvas)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       lineHeight: 1.5,
                       whiteSpace: 'pre-wrap',
                     }}
@@ -644,7 +644,7 @@ export function SkillsView({
                   borderRadius: 10,
                   border: '1px solid var(--border-subtle)',
                   background: 'var(--bg-sidebar)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   lineHeight: 1.55,
                   whiteSpace: 'pre-wrap',
                 }}
@@ -653,7 +653,7 @@ export function SkillsView({
               </pre>
             </div>
           ) : (
-            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 'calc(13px * var(--text-scale, 1))' }}>
               Select a skill to inspect or create a new one.
             </div>
           )}

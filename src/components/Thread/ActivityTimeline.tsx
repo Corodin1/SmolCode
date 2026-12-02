@@ -6,18 +6,16 @@ import {
   FileCode2,
   FileEdit,
   Globe,
-  Loader2,
-  RotateCw,
   Search,
   ShieldCheck,
   Sparkles,
   Terminal,
   Wand2,
   Wrench,
-  XCircle,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { ToolCallLog } from '../../shared/types';
+import { formatElapsedDuration } from '../../utils/format-duration';
 import { SubagentLaneCard } from './SubagentLaneCard';
 
 interface ActivityTimelineProps {
@@ -274,10 +272,14 @@ export function ActivityTimeline({
   isStreaming = false,
   onPreviewFile,
   onOpenFileInEditor,
-  onRetryToolError,
   onLayoutChange,
 }: ActivityTimelineProps) {
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
+
+  const visibleTools = toolCalls.filter(
+    (t) => t.status !== 'error' && t.status !== 'denied',
+  );
+  if (visibleTools.length === 0) return null;
 
   const toggle = (id: string) => {
     setExpandedIds((prev) => {
@@ -291,7 +293,7 @@ export function ActivityTimeline({
     }
   };
 
-  const groups = groupTools(toolCalls, isStreaming);
+  const groups = groupTools(visibleTools, isStreaming);
 
   return (
     <div className="codex-timeline" aria-label="Agent activity timeline">
@@ -312,7 +314,8 @@ export function ActivityTimeline({
               <div
                 role="button"
                 tabIndex={0}
-                className="pressable hover-surface ag-step-row"
+                className="ag-row-pressable hover-surface ag-step-row"
+                data-running={isRunning ? 'true' : 'false'}
                 onClick={() => toggle(grp.id)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -322,16 +325,13 @@ export function ActivityTimeline({
                 }}
                 aria-expanded={expanded}
               >
-                {isRunning ? (
-                  <Loader2
-                    size={13}
-                    className="codex-spinner"
-                    style={{ color: 'var(--accent-blue)', flexShrink: 0 }}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Eye size={13} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
-                )}
+                <Eye
+                  size={13}
+                  className="ag-tool-icon"
+                  data-running={isRunning ? 'true' : 'false'}
+                  style={{ color: isRunning ? 'var(--text-muted)' : 'var(--accent-blue)', flexShrink: 0 }}
+                  aria-hidden="true"
+                />
                 <span className={isRunning ? 'shimmer-text' : undefined} style={{ fontWeight: 500, flexShrink: 0 }}>
                   {isRunning
                     ? 'Analyzing files...'
@@ -351,7 +351,7 @@ export function ActivityTimeline({
                       />
                     ))}
                     {extraCount > 0 && (
-                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      <span className="mono" style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                         +{extraCount}
                       </span>
                     )}
@@ -360,9 +360,8 @@ export function ActivityTimeline({
 
                 <ChevronRight
                   size={12}
-                  className="chevron-rotator"
+                  className="chevron-rotator ag-step-chevron"
                   data-open={expanded}
-                  style={{ marginLeft: 'auto', color: 'var(--text-muted)', flexShrink: 0 }}
                   aria-hidden="true"
                 />
               </div>
@@ -378,7 +377,7 @@ export function ActivityTimeline({
                           display: 'flex',
                           alignItems: 'center',
                           gap: 8,
-                          fontSize: 11.5,
+                          fontSize: 'calc(11.5px * var(--text-scale, 1))',
                           color: 'var(--text-secondary)',
                         }}
                       >
@@ -407,7 +406,7 @@ export function ActivityTimeline({
                         )}
                         {sub.durationMs !== undefined && (
                           <span className="mono tabular-nums" style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}>
-                            {sub.durationMs}ms
+                            {formatElapsedDuration(sub.durationMs, true)}
                           </span>
                         )}
                       </div>
@@ -422,7 +421,6 @@ export function ActivityTimeline({
         const tool = grp.item;
         const expanded = expandedIds.has(tool.id);
         const meta = renderSingleAction(tool);
-        const isFailure = tool.status === 'error' || tool.status === 'denied';
         const showLiveTail =
           meta.isRunning && (meta.isCmd || meta.isVerify) && Boolean(tool.liveOutput);
 
@@ -435,7 +433,7 @@ export function ActivityTimeline({
             <div
               role="button"
               tabIndex={0}
-              className="pressable hover-surface ag-step-row"
+              className="ag-row-pressable hover-surface ag-step-row"
               data-running={meta.isRunning ? 'true' : 'false'}
               onClick={() => toggle(tool.id)}
               onKeyDown={(e) => {
@@ -446,32 +444,28 @@ export function ActivityTimeline({
               }}
               aria-expanded={expanded}
             >
-              {meta.isRunning ? (
-                <span className="status-orb" aria-hidden="true" />
-              ) : isFailure ? (
-                <XCircle size={13} style={{ color: 'var(--accent-red)', flexShrink: 0 }} aria-hidden="true" />
-              ) : meta.isSkill ? (
-                <Sparkles size={13} style={{ color: 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
+              {meta.isSkill ? (
+                <Sparkles size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isImageGen ? (
-                <Wand2 size={13} style={{ color: 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
+                <Wand2 size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isEdit ? (
-                <FileEdit size={13} style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
+                <FileEdit size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isRead ? (
-                <Eye size={13} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
+                <Eye size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isWeb ? (
-                <Globe size={13} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
+                <Globe size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isSearch ? (
-                <Search size={13} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
+                <Search size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: 'var(--text-muted)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isVerify ? (
-                <ShieldCheck size={13} style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
+                <ShieldCheck size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isCode ? (
-                <Code2 size={13} style={{ color: 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
+                <Code2 size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
               ) : meta.isCmd ? (
-                <Terminal size={13} style={{ color: 'var(--text-secondary)', flexShrink: 0 }} aria-hidden="true" />
+                <Terminal size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ color: meta.isRunning ? 'var(--text-muted)' : 'var(--text-secondary)', flexShrink: 0 }} aria-hidden="true" />
               ) : tool.status === 'ok' ? (
-                <CheckCircle2 size={13} style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
+                <CheckCircle2 size={13} className="ag-tool-icon" style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
               ) : (
-                <Wrench size={13} style={{ flexShrink: 0 }} aria-hidden="true" />
+                <Wrench size={13} className="ag-tool-icon" data-running={meta.isRunning ? 'true' : 'false'} style={{ flexShrink: 0 }} aria-hidden="true" />
               )}
 
               <span
@@ -491,42 +485,45 @@ export function ActivityTimeline({
                 />
               ) : (
                 <span
-                  className={meta.isCmd ? 'mono' : undefined}
+                  className={meta.isRunning ? (meta.isCmd ? 'mono shimmer-text' : 'shimmer-text') : meta.isCmd ? 'mono' : undefined}
                   style={{
                     flex: 1,
                     minWidth: 0,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
-                    fontSize: 12,
-                    color: 'var(--text-primary)',
+                    fontSize: 'calc(12px * var(--text-scale, 1))',
+                    color: meta.isRunning ? undefined : 'var(--text-primary)',
                   }}
                 >
                   {tool.summary}
                 </span>
               )}
 
-              {(tool.linesAdded !== undefined || tool.linesRemoved !== undefined) && (
-                <span className="mono tabular-nums" style={{ fontSize: 11.5, flexShrink: 0, marginLeft: 'auto' }}>
-                  <span style={{ color: 'var(--accent-green)' }}>+{tool.linesAdded ?? 0}</span>{' '}
-                  <span style={{ color: 'var(--accent-red)' }}>-{tool.linesRemoved ?? 0}</span>
-                </span>
-              )}
+              <span className="ag-step-meta">
+                {(tool.linesAdded !== undefined || tool.linesRemoved !== undefined) && (
+                  <span className="mono tabular-nums" style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))' }}>
+                    <span style={{ color: 'var(--accent-green)' }}>+{tool.linesAdded ?? 0}</span>{' '}
+                    <span style={{ color: 'var(--accent-red)' }}>-{tool.linesRemoved ?? 0}</span>
+                  </span>
+                )}
 
-              {tool.durationMs !== undefined && (
-                <span
-                  className="mono tabular-nums"
-                  style={{
-                    fontSize: 11,
-                    color: 'var(--text-muted)',
-                    flexShrink: 0,
-                    marginLeft:
-                      tool.linesAdded === undefined && tool.linesRemoved === undefined ? 'auto' : 0,
-                  }}
-                >
-                  {tool.durationMs}ms
-                </span>
-              )}
+                {tool.durationMs !== undefined && (
+                  <span
+                    className="tabular-nums ag-step-duration"
+                    data-running={meta.isRunning ? 'true' : 'false'}
+                  >
+                    {formatElapsedDuration(tool.durationMs, true)}
+                  </span>
+                )}
+
+                <ChevronRight
+                  size={12}
+                  className="chevron-rotator ag-step-chevron"
+                  data-open={expanded}
+                  aria-hidden="true"
+                />
+              </span>
             </div>
 
             {showLiveTail && (
@@ -542,7 +539,7 @@ export function ActivityTimeline({
                 className="mono ag-step-details"
                 style={{
                   color: 'var(--accent-amber)',
-                  fontSize: 11,
+                  fontSize: 'calc(11px * var(--text-scale, 1))',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 2,
@@ -556,33 +553,7 @@ export function ActivityTimeline({
               </div>
             )}
 
-            {isFailure && (
-              <div className="ag-step-details ag-error-diagnostic" role="status">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ color: 'var(--accent-red)', fontWeight: 500, fontSize: 11.5 }}>
-                    {tool.status === 'denied' ? 'Action blocked' : 'Tool failed'}
-                  </span>
-                  {onRetryToolError && (
-                    <button
-                      type="button"
-                      className="pressable hover-surface ag-retry-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRetryToolError(tool);
-                      }}
-                    >
-                      <RotateCw size={11} aria-hidden="true" />
-                      <span>Retry / Fix</span>
-                    </button>
-                  )}
-                </div>
-                <pre className="mono" style={{ margin: 0, whiteSpace: 'pre-wrap', maxHeight: 150, overflowY: 'auto' }}>
-                  {tool.liveOutput || tool.resultPreview || tool.argsPreview}
-                </pre>
-              </div>
-            )}
-
-            {expanded && !showLiveTail && !isFailure && (
+            {expanded && !showLiveTail && (
               <div className="mono ag-step-details" style={{ maxHeight: 200, overflowY: 'auto', whiteSpace: 'pre-wrap' }}>
                 {tool.liveOutput || tool.resultPreview || tool.argsPreview}
               </div>

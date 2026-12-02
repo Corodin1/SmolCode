@@ -78,13 +78,13 @@ export function SlashMenu({ items, selectedIdx, onSelect }: SlashMenuProps) {
             ) : (
               <Sparkles size={13} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
             )}
-            <span className="mono" style={{ fontSize: 12.5, fontWeight: 600 }}>
+            <span className="mono" style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 600 }}>
               /{item.kind === 'command' ? item.cmd.name : item.skill.name}
             </span>
             <span
               style={{
                 flex: 1,
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 color: 'var(--text-muted)',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
@@ -94,12 +94,12 @@ export function SlashMenu({ items, selectedIdx, onSelect }: SlashMenuProps) {
               {item.kind === 'command' ? item.cmd.description : item.skill.description}
             </span>
             {item.kind === 'command' && item.cmd.badge && (
-              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span className="mono" style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                 {item.cmd.badge}
               </span>
             )}
             {item.kind === 'skill' && (
-              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span className="mono" style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                 {item.skill.scope}
               </span>
             )}

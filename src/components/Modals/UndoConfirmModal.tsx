@@ -3,6 +3,7 @@ import {
   FileDiff,
   FileMinus2,
   FilePlus2,
+  Loader2,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -144,54 +145,34 @@ export function UndoConfirmModal({
     >
       <FrostedSurface
         variant="modal"
-        cornerRadius={18}
+        cornerRadius={14}
         className="codex-modal-card ag-undo-modal"
         role="dialog"
         aria-modal={true}
-        aria-label="Undo to this point?"
+        aria-labelledby="undo-modal-title"
+        aria-describedby="undo-modal-desc"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="ag-undo-modal-header">
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: 11, minWidth: 0 }}>
             <div className="ag-undo-icon-badge" aria-hidden="true">
-              <RotateCcw size={15} />
+              <RotateCcw size={15} strokeWidth={1.85} />
             </div>
             <div style={{ minWidth: 0 }}>
-              <h2
-                id="undo-modal-title"
-                style={{
-                  margin: 0,
-                  fontSize: 15,
-                  fontWeight: 600,
-                  letterSpacing: '-0.02em',
-                  color: 'var(--text-primary)',
-                }}
-              >
+              <h2 id="undo-modal-title" className="ag-undo-title">
                 Undo to this point?
               </h2>
-              <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+              <p id="undo-modal-desc" className="ag-undo-subtitle">
                 Restore workspace files and conversation history back before this turn.
               </p>
             </div>
           </div>
           <button
             type="button"
-            className="pressable hover-surface"
+            className="titlebar-icon-btn pressable"
             onClick={onClose}
             disabled={submitting}
             aria-label="Close undo preview"
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 7,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--text-muted)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
           >
             <X size={14} aria-hidden="true" />
           </button>
@@ -199,34 +180,14 @@ export function UndoConfirmModal({
 
         <div className="ag-undo-modal-body">
           {isLoading && (
-            <div
-              role="status"
-              style={{
-                padding: '22px 0',
-                fontSize: 12.5,
-                color: 'var(--text-muted)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span className="status-orb" aria-hidden="true" />
-              <span>Calculating checkpoint diff...</span>
+            <div className="ag-undo-loading" role="status">
+              <Loader2 size={14} className="spin-subtle" style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
+              <span className="shimmer-text">Calculating checkpoint diff...</span>
             </div>
           )}
 
           {errorMessage && (
-            <div
-              role="alert"
-              style={{
-                padding: '10px 12px',
-                borderRadius: 10,
-                border: '1px solid color-mix(in srgb, var(--accent-red) 45%, transparent)',
-                background: 'var(--accent-red-soft)',
-                color: 'var(--accent-red)',
-                fontSize: 12.5,
-              }}
-            >
+            <div className="ag-undo-error" role="alert">
               {errorMessage}
             </div>
           )}
@@ -241,27 +202,14 @@ export function UndoConfirmModal({
                   {preview.fileChanges.length} file{preview.fileChanges.length === 1 ? '' : 's'} affected
                 </span>
                 {preview.restoredPrompt && (
-                  <span className="ag-undo-pill">Prompt restored to composer</span>
+                  <span className="ag-undo-pill ag-undo-pill-accent">Prompt restored to composer</span>
                 )}
               </div>
 
               {preview.restoredPrompt && (
                 <div className="ag-undo-prompt-box">
-                  <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', marginBottom: 4 }}>
-                    Restored composer prompt
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 12.5,
-                      color: 'var(--text-primary)',
-                      whiteSpace: 'pre-wrap',
-                      lineHeight: 1.5,
-                      maxHeight: 96,
-                      overflowY: 'auto',
-                    }}
-                  >
-                    {preview.restoredPrompt}
-                  </div>
+                  <div className="ag-undo-section-label">Restored composer prompt</div>
+                  <div className="ag-undo-prompt-text">{preview.restoredPrompt}</div>
                 </div>
               )}
 
@@ -275,22 +223,13 @@ export function UndoConfirmModal({
                 <>
                   {preview.fileChanges.length > 1 && (
                     <div className="ag-undo-files-toolbar">
-                      <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
+                      <span className="ag-undo-section-label" style={{ marginBottom: 0 }}>
                         Checkpoint File Diffs
                       </span>
                       <button
                         type="button"
-                        className="pressable hover-surface"
+                        className="pressable hover-surface ag-undo-expand-btn"
                         onClick={toggleAllFiles}
-                        style={{
-                          border: 'none',
-                          background: 'transparent',
-                          padding: '2px 7px',
-                          borderRadius: 6,
-                          fontSize: 11.5,
-                          fontWeight: 500,
-                          color: 'var(--accent-brand)',
-                        }}
                       >
                         {allExpanded ? 'Collapse all' : 'Expand all'}
                       </button>
@@ -324,7 +263,7 @@ export function UndoConfirmModal({
                               <span
                                 className="mono"
                                 style={{
-                                  fontSize: 12,
+                                  fontSize: 'calc(12px * var(--text-scale, 1))',
                                   fontWeight: 500,
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
@@ -339,7 +278,7 @@ export function UndoConfirmModal({
                               <span
                                 className="mono tabular-nums"
                                 style={{
-                                  fontSize: 11,
+                                  fontSize: 'calc(11px * var(--text-scale, 1))',
                                   color: 'var(--text-muted)',
                                 }}
                               >
@@ -373,7 +312,7 @@ export function UndoConfirmModal({
                                 <div
                                   style={{
                                     padding: '6px 12px',
-                                    fontSize: 11,
+                                    fontSize: 'calc(11px * var(--text-scale, 1))',
                                     color: 'var(--text-muted)',
                                   }}
                                 >
@@ -395,20 +334,12 @@ export function UndoConfirmModal({
         <div className="ag-undo-modal-footer">
           <button
             type="button"
-            className="pressable hover-surface"
+            className="pressable hover-surface ag-undo-cancel-btn"
             onClick={onClose}
             disabled={submitting}
-            style={{
-              height: 32,
-              padding: '0 14px',
-              borderRadius: 9,
-              border: '1px solid var(--border-default)',
-              background: 'var(--bg-elevated)',
-              fontSize: 12.5,
-              fontWeight: 500,
-            }}
           >
-            Cancel
+            <span>Cancel</span>
+            <kbd className="ag-kbd-hint">Esc</kbd>
           </button>
           <button
             type="button"
@@ -417,7 +348,7 @@ export function UndoConfirmModal({
             disabled={!preview || submitting}
             aria-busy={submitting}
           >
-            <RotateCcw size={13} aria-hidden="true" />
+            <RotateCcw size={13} strokeWidth={2} aria-hidden="true" />
             <span>{submitting ? 'Restoring...' : 'Undo to this point'}</span>
           </button>
         </div>

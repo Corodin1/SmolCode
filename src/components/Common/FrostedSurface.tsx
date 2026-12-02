@@ -12,6 +12,8 @@ export interface FrostedSurfaceProps {
   onMouseDown?: React.MouseEventHandler<HTMLElement>;
   role?: React.AriaRole;
   'aria-label'?: string;
+  'aria-labelledby'?: string;
+  'aria-describedby'?: string;
   'aria-live'?: 'off' | 'polite' | 'assertive';
   'aria-modal'?: boolean;
   children: ReactNode;
@@ -31,6 +33,8 @@ export function FrostedSurface({
   onMouseDown,
   role,
   'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledby,
+  'aria-describedby': ariaDescribedby,
   'aria-live': ariaLive,
   'aria-modal': ariaModal,
   children,
@@ -58,6 +62,8 @@ export function FrostedSurface({
     <div
       role={role}
       aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledby}
+      aria-describedby={ariaDescribedby}
       aria-live={ariaLive}
       aria-modal={ariaModal}
       className={`codex-frosted-surface ${className}`.trim()}

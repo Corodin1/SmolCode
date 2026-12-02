@@ -187,11 +187,20 @@ export class InferenceRouter {
 
     try {
       const baseUrl = settings.cloudBaseUrls?.[activeProvider];
-      const models = await this.cloud.listModels(activeProvider, apiKey, baseUrl);
+      const [models, accountTier] = await Promise.all([
+        this.cloud.listModels(activeProvider, apiKey, baseUrl),
+        activeProvider === 'openrouter'
+          ? this.cloud.fetchOpenRouterAccountTier(apiKey, baseUrl)
+          : Promise.resolve(undefined),
+      ]);
       for (const m of models) {
         this.modelCache.set(`${activeProvider}:${m.name}`, m);
       }
-      return { provider: activeProvider, models };
+      return {
+        provider: activeProvider,
+        models,
+        ...(accountTier ? { accountTier } : {}),
+      };
     } catch (err) {
       return {
         provider: activeProvider,

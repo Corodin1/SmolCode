@@ -55,7 +55,7 @@ export function McpEnvEditor({ rows, onChange, transport }: McpEnvEditorProps) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span style={{ fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+        <span style={{ fontSize: 'calc(12px * var(--text-scale, 1))', fontWeight: 500, color: 'var(--text-secondary)' }}>
           {transport === 'http'
             ? 'HTTP Headers (e.g. Authorization)'
             : 'Environment Variables (e.g. API tokens)'}
@@ -70,7 +70,7 @@ export function McpEnvEditor({ rows, onChange, transport }: McpEnvEditorProps) {
             borderRadius: 6,
             border: '1px solid var(--border-default)',
             background: 'var(--bg-surface)',
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
             display: 'inline-flex',
             alignItems: 'center',
             gap: 4,
@@ -84,7 +84,7 @@ export function McpEnvEditor({ rows, onChange, transport }: McpEnvEditorProps) {
       {rows.length === 0 ? (
         <div
           style={{
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
             color: 'var(--text-muted)',
             padding: '6px 10px',
             borderRadius: 8,
@@ -121,7 +121,7 @@ export function McpEnvEditor({ rows, onChange, transport }: McpEnvEditorProps) {
                     borderRadius: 7,
                     border: '1px solid var(--border-default)',
                     background: 'var(--bg-canvas)',
-                    fontSize: 12,
+                    fontSize: 'calc(12px * var(--text-scale, 1))',
                   }}
                 />
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -139,7 +139,7 @@ export function McpEnvEditor({ rows, onChange, transport }: McpEnvEditorProps) {
                       borderRadius: 7,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-canvas)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                     }}
                   />
                   {secret && (

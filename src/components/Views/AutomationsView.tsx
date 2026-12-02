@@ -89,15 +89,15 @@ export function AutomationsView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Thread</span>
           </button>
           <div>
-            <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Automations</h1>
-            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            <h1 style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))', fontWeight: 600 }}>Automations</h1>
+            <p style={{ margin: 0, fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               Scheduled background tasks running in your local workspaces
             </p>
           </div>
@@ -151,7 +151,7 @@ export function AutomationsView({
                   borderRadius: 8,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
               <select
@@ -164,7 +164,7 @@ export function AutomationsView({
                   borderRadius: 8,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               >
                 {projects.map((p) => (
@@ -184,7 +184,7 @@ export function AutomationsView({
                   onClick={() => setCronExpr(p.cron)}
                   style={{
                     height: 24,
-                    fontSize: 11.5,
+                    fontSize: 'calc(11.5px * var(--text-scale, 1))',
                     borderColor: cronExpr === p.cron ? 'var(--border-strong)' : 'var(--border-subtle)',
                     background: cronExpr === p.cron ? 'var(--bg-surface-active)' : 'var(--bg-surface)',
                   }}
@@ -205,7 +205,7 @@ export function AutomationsView({
                   borderRadius: 7,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 11.5,
+                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
                 }}
               />
             </div>
@@ -222,7 +222,7 @@ export function AutomationsView({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
 
@@ -238,7 +238,7 @@ export function AutomationsView({
                   border: 'none',
                   background: 'var(--accent-primary)',
                   color: 'var(--accent-primary-fg)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   fontWeight: 500,
                 }}
               >
@@ -250,7 +250,7 @@ export function AutomationsView({
           {/* Active Rules */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {automations.length === 0 ? (
-              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+              <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 'calc(13px * var(--text-scale, 1))' }}>
                 No scheduled automations configured yet.
               </div>
             ) : (
@@ -279,20 +279,20 @@ export function AutomationsView({
                     />
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontWeight: 600, fontSize: 13 }}>{rule.name}</span>
+                        <span style={{ fontWeight: 600, fontSize: 'calc(13px * var(--text-scale, 1))' }}>{rule.name}</span>
                         {proj && (
-                          <span className="codex-pill" style={{ height: 20, fontSize: 11 }}>
+                          <span className="codex-pill" style={{ height: 20, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                             {proj.name}
                           </span>
                         )}
-                        <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        <span className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                           {rule.cronExpr}
                         </span>
                       </div>
                       <p
                         style={{
                           margin: '3px 0 4px',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                           color: 'var(--text-secondary)',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -301,7 +301,7 @@ export function AutomationsView({
                       >
                         {rule.prompt}
                       </p>
-                      <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      <div className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                         Status: {rule.lastStatus}
                         {rule.lastRunAt ? ` · last run ${formatRelativeTime(rule.lastRunAt)}` : ''}
                       </div>
@@ -318,7 +318,7 @@ export function AutomationsView({
                           borderRadius: 7,
                           border: '1px solid var(--border-subtle)',
                           background: 'var(--bg-surface)',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: 5,

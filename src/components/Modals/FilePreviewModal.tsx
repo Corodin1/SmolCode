@@ -136,11 +136,11 @@ export function FilePreviewModal({
           }}
         >
           <FileCode2 size={15} style={{ color: 'var(--accent-blue)', flexShrink: 0 }} aria-hidden="true" />
-          <span className="mono" style={{ fontSize: 12.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span className="mono" style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {state.relPath ?? target.filePath}
           </span>
           {state.totalLines !== undefined && (
-            <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
+            <span className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)', flexShrink: 0 }}>
               ({state.totalLines} lines)
             </span>
           )}
@@ -156,7 +156,7 @@ export function FilePreviewModal({
                 borderRadius: 7,
                 border: '1px solid var(--border-subtle)',
                 background: 'var(--bg-elevated)',
-                fontSize: 11.5,
+                fontSize: 'calc(11.5px * var(--text-scale, 1))',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 5,
@@ -178,7 +178,7 @@ export function FilePreviewModal({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 11.5,
+                fontSize: 'calc(11.5px * var(--text-scale, 1))',
                 fontWeight: 500,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -212,15 +212,15 @@ export function FilePreviewModal({
 
         <div style={{ flex: 1, overflowY: 'auto', padding: '10px 0', background: 'var(--bg-canvas)' }}>
           {isLoading ? (
-            <div style={{ padding: 20, fontSize: 12.5, color: 'var(--text-muted)' }}>
+            <div style={{ padding: 20, fontSize: 'calc(12.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               Loading file slice...
             </div>
           ) : errorMessage ? (
-            <div style={{ padding: 20, fontSize: 12.5, color: 'var(--accent-red)' }}>
+            <div style={{ padding: 20, fontSize: 'calc(12.5px * var(--text-scale, 1))', color: 'var(--accent-red)' }}>
               {errorMessage}
             </div>
           ) : (
-            <div className="mono" style={{ fontSize: 12, lineHeight: 1.55 }}>
+            <div className="mono" style={{ fontSize: 'calc(12px * var(--text-scale, 1))', lineHeight: 1.55 }}>
               {state.lines.map((row) => {
                 const isHighlighted =
                   highlightStart > 0 && row.line >= highlightStart && row.line <= highlightEnd;

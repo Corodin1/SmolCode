@@ -72,17 +72,21 @@ export function buildCodemodeSdkPromptGuide(params: {
     `    getCallers(symbolName: string): Promise<string>;`,
     `    diagnostics(filePaths: string[]): Promise<string>;`,
     `  };`,
-    `  agent: {`,
-    `    spawn(role: 'scout' | 'verifier', task: string): Promise<string>;`,
-    `  };`,
-    `  swarm: {`,
-    `    init(input: { title?: string; goalTitle: string; goalLine: string; threads?: Array<{ id: string; title: string; goal: string; workerNames: string[] }> }): Promise<string>;`,
-    `    spawn(input: { name: string; role: 'scout' | 'researcher' | 'coder' | 'verifier' | 'reviewer'; brief: string; workspace?: 'worktree' | 'shared'; threadGroupId?: string; tasks?: string[]; wait?: boolean }): Promise<string>;`,
-    `    post(to: string, content: string, kind?: 'brief' | 'update' | 'question' | 'blocker' | 'result'): Promise<string>;`,
-    `    wait(workerNames?: string[]): Promise<string>;`,
-    `    status(): Promise<string>;`,
-    `    kill(worker: string): Promise<string>;`,
-    `  };`,
+    ...(isPlan
+      ? []
+      : [
+          `  agent: {`,
+          `    spawn(role: 'scout' | 'verifier', task: string): Promise<string>;`,
+          `  };`,
+          `  swarm: {`,
+          `    init(input: { title?: string; goalTitle: string; goalLine: string; threads?: Array<{ id: string; title: string; goal: string; workerNames: string[] }> }): Promise<string>;`,
+          `    spawn(input: { name: string; role: 'scout' | 'researcher' | 'coder' | 'verifier' | 'reviewer'; brief: string; workspace?: 'worktree' | 'shared'; threadGroupId?: string; tasks?: string[]; wait?: boolean }): Promise<string>;`,
+          `    post(to: string, content: string, kind?: 'brief' | 'update' | 'question' | 'blocker' | 'result'): Promise<string>;`,
+          `    wait(workerNames?: string[]): Promise<string>;`,
+          `    status(): Promise<string>;`,
+          `    kill(worker: string): Promise<string>;`,
+          `  };`,
+        ]),
     ...(isPlan
       ? []
       : [
@@ -123,6 +127,7 @@ export interface RunCodemodeScriptParams {
   code: string;
   timeoutMs?: number;
   signal?: AbortSignal;
+  readOnly?: boolean;
   dispatchTool: (
     toolName: string,
     args: Record<string, unknown>,
@@ -185,12 +190,36 @@ export async function runCodemodeScript(
   let callsExecuted = 0;
   let wasDenied = false;
 
+  const PLAN_BLOCKED_SDK_TOOLS = new Set([
+    'patch_hashline',
+    'patch_file',
+    'create_file',
+    'delete_file',
+    'move_file',
+    'copy_file',
+    'run_command',
+    'save_skill',
+    'generate_image',
+    'spawn_subagent',
+    'swarm_init',
+    'swarm_spawn_worker',
+    'swarm_post_message',
+    'swarm_wait',
+    'swarm_kill_worker',
+  ]);
+
   const invoke = async (
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<CodemodeDispatchResult> => {
     if (params.signal?.aborted) {
       throw new Error('Execution aborted by user.');
+    }
+    if (params.readOnly && PLAN_BLOCKED_SDK_TOOLS.has(toolName)) {
+      wasDenied = true;
+      throw new Error(
+        `Plan Mode is active (read-only). "${toolName}" is blocked until you accept the plan.`,
+      );
     }
     callsExecuted += 1;
     const res = await params.dispatchTool(toolName, args);

@@ -176,15 +176,15 @@ export function McpView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Thread</span>
           </button>
           <div>
-            <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>MCP Servers</h1>
-            <p style={{ margin: 0, fontSize: 12, color: 'var(--text-muted)' }}>
+            <h1 style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))', fontWeight: 600 }}>MCP Servers</h1>
+            <p style={{ margin: 0, fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               Connect external stdio &amp; Streamable HTTP tool servers or scaffold custom local MCP tools
             </p>
           </div>
@@ -203,7 +203,7 @@ export function McpView({
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-surface)',
                 color: 'var(--text-secondary)',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 fontWeight: 500,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -226,7 +226,7 @@ export function McpView({
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-surface)',
                 color: 'var(--text-primary)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -248,7 +248,7 @@ export function McpView({
               border: 'none',
               background: 'var(--accent-primary)',
               color: 'var(--accent-primary-fg)',
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
               fontWeight: 500,
               display: 'inline-flex',
               alignItems: 'center',
@@ -320,7 +320,7 @@ export function McpView({
                   border: 'none',
                   background: 'transparent',
                   outline: 'none',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
             </div>
@@ -351,7 +351,7 @@ export function McpView({
                         : '1px solid var(--border-subtle)',
                       background: active ? 'var(--accent-brand-soft)' : 'transparent',
                       color: active ? 'var(--text-primary)' : 'var(--text-muted)',
-                      fontSize: 11,
+                      fontSize: 'calc(11px * var(--text-scale, 1))',
                       fontWeight: 500,
                     }}
                   >
@@ -364,7 +364,7 @@ export function McpView({
 
           <div style={{ flex: 1, overflowY: 'auto', padding: 8 }}>
             {filtered.length === 0 ? (
-              <p style={{ padding: 16, textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
+              <p style={{ padding: 16, textAlign: 'center', fontSize: 'calc(12.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                 No matching MCP servers.
               </p>
             ) : (
@@ -422,7 +422,7 @@ export function McpView({
                       <span
                         className="mono"
                         style={{
-                          fontSize: 12.5,
+                          fontSize: 'calc(12.5px * var(--text-scale, 1))',
                           fontWeight: 600,
                           flex: 1,
                           overflow: 'hidden',
@@ -434,7 +434,7 @@ export function McpView({
                       </span>
                       <span
                         className="mono"
-                        style={{ fontSize: 10, color: 'var(--text-muted)', flexShrink: 0 }}
+                        style={{ fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)', flexShrink: 0 }}
                       >
                         {srv.transport}
                       </span>
@@ -475,7 +475,7 @@ export function McpView({
                     {srv.description && (
                       <span
                         style={{
-                          fontSize: 11.5,
+                          fontSize: 'calc(11.5px * var(--text-scale, 1))',
                           color: 'var(--text-secondary)',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
@@ -507,21 +507,21 @@ export function McpView({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <Plug size={16} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
-                  <h2 className="mono" style={{ margin: 0, fontSize: 16 }}>
+                  <h2 className="mono" style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))' }}>
                     {selected.name}
                   </h2>
-                  <span className="codex-pill mono" style={{ height: 22, fontSize: 11 }}>
+                  <span className="codex-pill mono" style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                     {selected.transport}
                   </span>
                   {selected.category && (
-                    <span className="codex-pill" style={{ height: 22, fontSize: 11, textTransform: 'capitalize' }}>
+                    <span className="codex-pill" style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))', textTransform: 'capitalize' }}>
                       {selected.category}
                     </span>
                   )}
                   <span
                     className="mono tabular-nums"
                     style={{
-                      fontSize: 11.5,
+                      fontSize: 'calc(11.5px * var(--text-scale, 1))',
                       color:
                         selected.lastStatus === 'ok'
                           ? 'var(--accent-green)'
@@ -551,7 +551,7 @@ export function McpView({
                       borderRadius: 8,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
@@ -571,7 +571,7 @@ export function McpView({
                       borderRadius: 8,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
@@ -596,7 +596,7 @@ export function McpView({
                         borderRadius: 8,
                         border: '1px solid var(--border-default)',
                         background: 'var(--bg-surface)',
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 5,
@@ -619,7 +619,7 @@ export function McpView({
                       border: '1px solid var(--border-subtle)',
                       background: 'transparent',
                       color: 'var(--accent-red)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
@@ -641,7 +641,7 @@ export function McpView({
                       border: 'none',
                       background: 'var(--accent-primary)',
                       color: 'var(--accent-primary-fg)',
-                      fontSize: 12.5,
+                      fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       fontWeight: 500,
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -657,7 +657,7 @@ export function McpView({
               </div>
 
               {selected.description && (
-                <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                <p style={{ margin: 0, fontSize: 'calc(13.5px * var(--text-scale, 1))', color: 'var(--text-secondary)', lineHeight: 1.55 }}>
                   {selected.description}
                 </p>
               )}
@@ -672,7 +672,7 @@ export function McpView({
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: 8,
-                    fontSize: 12,
+                    fontSize: 'calc(12px * var(--text-scale, 1))',
                     color: 'var(--text-secondary)',
                   }}
                 >
@@ -690,7 +690,7 @@ export function McpView({
                     border: '1px solid color-mix(in srgb, var(--accent-red) 35%, var(--border-subtle))',
                     background: 'var(--accent-red-soft)',
                     color: 'var(--accent-red)',
-                    fontSize: 11.5,
+                    fontSize: 'calc(11.5px * var(--text-scale, 1))',
                     whiteSpace: 'pre-wrap',
                   }}
                 >
@@ -722,7 +722,7 @@ export function McpView({
                         borderRadius: 8,
                         border: '1px solid var(--border-default)',
                         background: 'var(--bg-canvas)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       }}
                     >
                       <option value="stdio">stdio</option>
@@ -740,7 +740,7 @@ export function McpView({
                         borderRadius: 8,
                         border: '1px solid var(--border-default)',
                         background: 'var(--bg-canvas)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       }}
                     />
                   </div>
@@ -760,7 +760,7 @@ export function McpView({
                           borderRadius: 8,
                           border: '1px solid var(--border-default)',
                           background: 'var(--bg-canvas)',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                         }}
                       />
                       <input
@@ -776,7 +776,7 @@ export function McpView({
                           borderRadius: 8,
                           border: '1px solid var(--border-default)',
                           background: 'var(--bg-canvas)',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                         }}
                       />
                     </div>
@@ -794,7 +794,7 @@ export function McpView({
                         borderRadius: 8,
                         border: '1px solid var(--border-default)',
                         background: 'var(--bg-canvas)',
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                       }}
                     />
                   )}
@@ -817,7 +817,7 @@ export function McpView({
                         border: 'none',
                         background: 'var(--accent-primary)',
                         color: 'var(--accent-primary-fg)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                         fontWeight: 500,
                       }}
                     >
@@ -835,7 +835,7 @@ export function McpView({
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 6,
-                    fontSize: 12,
+                    fontSize: 'calc(12px * var(--text-scale, 1))',
                   }}
                 >
                   <div style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>Connection</div>
@@ -851,7 +851,7 @@ export function McpView({
                   {selected.env && Object.keys(selected.env).length > 0 && (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 2 }}>
                       {Object.entries(selected.env).map(([k, v]) => (
-                        <span key={k} className="codex-pill mono" style={{ height: 22, fontSize: 11 }}>
+                        <span key={k} className="codex-pill mono" style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                           {k}={v ? 'configured' : 'unset'}
                         </span>
                       ))}
@@ -863,7 +863,7 @@ export function McpView({
               {/* Discovered Tools */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                  <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-secondary)' }}>
                     Discovered Tools ({selected.tools?.length ?? 0})
                   </span>
                 </div>
@@ -874,7 +874,7 @@ export function McpView({
                       padding: 16,
                       borderRadius: 10,
                       border: '1px dashed var(--border-subtle)',
-                      fontSize: 12.5,
+                      fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       color: 'var(--text-muted)',
                     }}
                   >
@@ -921,13 +921,13 @@ export function McpView({
                             aria-hidden="true"
                           />
                           <div style={{ flex: 1, minWidth: 0 }}>
-                            <div className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
+                            <div className="mono" style={{ fontSize: 'calc(12px * var(--text-scale, 1))', fontWeight: 600 }}>
                               mcp__{safeSrv}__{safeTool}
                             </div>
                             {tool.description && (
                               <div
                                 style={{
-                                  fontSize: 11.5,
+                                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
                                   color: 'var(--text-secondary)',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
@@ -947,7 +947,7 @@ export function McpView({
                               padding: '10px 12px',
                               borderTop: '1px solid var(--border-subtle)',
                               background: 'var(--bg-canvas)',
-                              fontSize: 11.5,
+                              fontSize: 'calc(11.5px * var(--text-scale, 1))',
                               lineHeight: 1.45,
                               whiteSpace: 'pre-wrap',
                             }}
@@ -962,7 +962,7 @@ export function McpView({
               </div>
             </div>
           ) : (
-            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 'calc(13px * var(--text-scale, 1))' }}>
               Select an MCP server to inspect or add a new one.
             </div>
           )}

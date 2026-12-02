@@ -62,7 +62,7 @@ export function ImageLightboxModal({
         >
           <span
             style={{
-              fontSize: 13,
+              fontSize: 'calc(13px * var(--text-scale, 1))',
               fontWeight: 500,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -154,7 +154,7 @@ export function ImageLightboxModal({
           style={{
             padding: '10px 16px',
             borderTop: '1px solid var(--border-subtle)',
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
             color: 'var(--text-muted)',
             display: 'flex',
             flexWrap: 'wrap',

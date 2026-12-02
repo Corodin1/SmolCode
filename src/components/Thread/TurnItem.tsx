@@ -13,7 +13,9 @@ import type {
   ToolCallLog,
   TurnRecord,
 } from '../../shared/types';
+import { deriveActiveStatusLabel } from '../../utils/active-status';
 import { ImageLightboxModal } from '../Modals/ImageLightboxModal';
+import { formatElapsedDuration } from '../../utils/format-duration';
 import { ActivityTimeline } from './ActivityTimeline';
 import { CodeBlock } from './CodeBlock';
 import {
@@ -92,59 +94,6 @@ function splitMarkdownSegments(raw: string): MarkdownSegment[] {
   return segments;
 }
 
-function deriveActiveStatusLabel(
-  turn: TurnRecord,
-  threadStatus?: ThreadStatus,
-): string {
-  const runningTool = [...(turn.toolCalls ?? [])]
-    .reverse()
-    .find((t) => t.status === 'running');
-
-  if (runningTool) {
-    const fileBase = runningTool.filePath?.replace(/\\/g, '/').split('/').pop();
-    if (runningTool.toolName === 'read_range' || runningTool.toolName === 'read_symbol') {
-      return `Looking at ${fileBase ?? runningTool.summary}...`;
-    }
-    if (runningTool.toolName === 'read_skill') {
-      return `Loading skill ${runningTool.summary}...`;
-    }
-    if (runningTool.toolName === 'save_skill') {
-      return `Saving skill ${runningTool.summary}...`;
-    }
-    if (runningTool.toolName === 'generate_image') {
-      return 'Generating image...';
-    }
-    if (runningTool.toolName === 'repo_search') {
-      return `Searching ${runningTool.summary}...`;
-    }
-    if (runningTool.toolName === 'fast_scout') {
-      return 'Scanning repository...';
-    }
-    if (
-      runningTool.toolName === 'patch_file' ||
-      runningTool.toolName === 'patch_hashline' ||
-      runningTool.toolName === 'create_file'
-    ) {
-      return `Editing ${fileBase ?? runningTool.summary}...`;
-    }
-    if (runningTool.toolName === 'verify_gate') {
-      return 'Verifying changes...';
-    }
-    if (runningTool.toolName === 'run_command') {
-      return `Running ${runningTool.summary}...`;
-    }
-    return `Running ${runningTool.toolName}...`;
-  }
-
-  if (threadStatus === 'queued') return 'Queued...';
-  if (threadStatus === 'scouting') return 'Scanning repository...';
-  if (threadStatus === 'verifying') return 'Verifying changes...';
-  if (threadStatus === 'awaiting_input') return 'Waiting for your response...';
-  if (turn.thinking && !turn.content) return 'Thinking...';
-  if (turn.content) return 'Writing response...';
-  return 'Working...';
-}
-
 export function TurnItem({
   turn,
   turnIndex,
@@ -203,6 +152,11 @@ export function TurnItem({
         ? false
         : isStreaming && !turn.content);
 
+  useEffect(() => {
+    const id = requestAnimationFrame(() => handleLayoutChange());
+    return () => cancelAnimationFrame(id);
+  }, [handleLayoutChange, thinkingOpen, isStreaming]);
+
   const segments = useMemo(() => {
     if (!turn.content) return [];
     return splitMarkdownSegments(turn.content);
@@ -233,7 +187,7 @@ export function TurnItem({
                 <span
                   key={c.id}
                   className="codex-pill"
-                  style={{ height: 22, fontSize: 11, background: 'var(--bg-elevated)' }}
+                  style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))', background: 'var(--bg-elevated)' }}
                 >
                   <span className="codex-pill-label">{c.label}</span>
                 </span>
@@ -258,7 +212,7 @@ export function TurnItem({
               border: 'none',
               background: 'transparent',
               color: 'var(--text-muted)',
-              fontSize: 11,
+              fontSize: 'calc(11px * var(--text-scale, 1))',
             }}
           >
             {copiedTurn ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
@@ -275,7 +229,7 @@ export function TurnItem({
                 border: 'none',
                 background: 'transparent',
                 color: 'var(--text-muted)',
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
               }}
             >
               Reuse
@@ -295,7 +249,7 @@ export function TurnItem({
                 border: 'none',
                 background: 'transparent',
                 color: 'var(--text-muted)',
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
               }}
             >
               <RotateCcw size={11} aria-hidden="true" />
@@ -324,13 +278,17 @@ export function TurnItem({
     >
       {isStreaming && (
         <div className="ag-working-header" role="status" aria-live="polite">
-          <span className="status-orb" aria-hidden="true" />
-          <span className="shimmer-text" style={{ fontSize: 12.5, fontWeight: 500 }}>
+          <span className="shimmer-text ag-working-label">
             {statusLabel}
           </span>
-          <span className="mono tabular-nums" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-muted)' }}>
-            {(elapsedMs / 1000).toFixed(1)}s
+          <span className="tabular-nums ag-working-timer">
+            {formatElapsedDuration(elapsedMs)}
           </span>
+          <ChevronRight
+            size={12}
+            className="ag-working-chevron"
+            aria-hidden="true"
+          />
         </div>
       )}
 
@@ -353,7 +311,7 @@ export function TurnItem({
               border: 'none',
               background: 'transparent',
               color: 'var(--text-muted)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
               fontWeight: 500,
             }}
           >
@@ -366,7 +324,7 @@ export function TurnItem({
             <span className={isStreaming && !turn.content ? 'shimmer-text' : undefined}>
               {isStreaming && !turn.content ? 'Thinking...' : 'Thought process'}
             </span>
-            <span className="mono tabular-nums" style={{ fontSize: 11 }}>
+            <span className="mono tabular-nums" style={{ fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               · {Math.ceil(turn.thinking.length / 4)} tok
             </span>
           </button>
@@ -379,7 +337,7 @@ export function TurnItem({
                 marginLeft: 6,
                 padding: '8px 12px',
                 borderLeft: '2px solid var(--border-default)',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 lineHeight: 1.5,
                 color: 'var(--text-muted)',
                 whiteSpace: 'pre-wrap',
@@ -393,7 +351,7 @@ export function TurnItem({
         </div>
       )}
 
-      {turn.toolCalls && turn.toolCalls.length > 0 && (
+      {turn.toolCalls && turn.toolCalls.some((t) => t.status !== 'error' && t.status !== 'denied') && (
         <ActivityTimeline
           toolCalls={turn.toolCalls}
           isStreaming={isStreaming}
@@ -487,7 +445,7 @@ export function TurnItem({
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
             color: 'var(--text-muted)',
           }}
         >
@@ -505,7 +463,7 @@ export function TurnItem({
                 border: '1px solid var(--border-subtle)',
                 background: 'transparent',
                 color: 'var(--text-secondary)',
-                fontSize: 11.5,
+                fontSize: 'calc(11.5px * var(--text-scale, 1))',
               }}
             >
               {copiedTurn ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
@@ -514,7 +472,7 @@ export function TurnItem({
           )}
 
           {turn.telemetry && (
-            <span className="mono tabular-nums codex-turn-telemetry" style={{ fontSize: 11 }}>
+            <span className="mono tabular-nums codex-turn-telemetry" style={{ fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               {turn.telemetry.mainModelUsed.split(':')[0]} · {turn.telemetry.evalTokensPerSec} tok/s
             </span>
           )}
@@ -534,7 +492,7 @@ export function TurnItem({
                   border: '1px solid var(--border-subtle)',
                   background: 'transparent',
                   color: 'var(--text-secondary)',
-                  fontSize: 11.5,
+                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
                 }}
               >
                 <RotateCcw size={11} aria-hidden="true" />
@@ -555,7 +513,7 @@ export function TurnItem({
                   border: '1px solid var(--border-subtle)',
                   background: 'transparent',
                   color: 'var(--text-secondary)',
-                  fontSize: 11.5,
+                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
                 }}
               >
                 <GitFork size={11} aria-hidden="true" />

@@ -1,14 +1,16 @@
 import {
+  Check,
   ChevronDown,
   Code2,
   ExternalLink,
   FolderOpen,
+  Loader2,
   Maximize2,
   Minimize2,
   Moon,
   Network,
   PanelLeft,
-  Plus,
+  SquarePen,
   SquareTerminal,
   Sun,
   Terminal,
@@ -20,6 +22,7 @@ import type {
   ProjectRecord,
   ThreadRecord,
 } from '../shared/types';
+import { isDraftThreadId } from '../state/useWorkspaceStore';
 import { FrostedSurface } from './Common/FrostedSurface';
 import { Tooltip } from './Common/Tooltip';
 
@@ -102,15 +105,17 @@ export function Titlebar({
   const activeEditorLabel =
     EDITORS.find((ed) => ed.id === preferredEditor)?.label ?? 'Auto-detect';
 
+  const isDraft = !thread || isDraftThreadId(thread.id);
+
   const startRename = () => {
-    if (!thread) return;
+    if (!thread || isDraft) return;
     setTitleDraft(thread.title);
     setEditingTitle(true);
   };
 
   const commitRename = () => {
     const trimmed = titleDraft.trim();
-    if (trimmed && thread && trimmed !== thread.title) {
+    if (trimmed && thread && !isDraft && trimmed !== thread.title) {
       onRenameThread(trimmed);
     }
     setEditingTitle(false);
@@ -139,43 +144,54 @@ export function Titlebar({
         <Tooltip label="Toggle sidebar" shortcut="Ctrl+B">
           <button
             type="button"
-            className="titlebar-icon-btn pressable hover-surface"
-            data-active={sidebarOpen}
+            className="titlebar-icon-btn pressable"
+            aria-pressed={sidebarOpen}
             onClick={onToggleSidebar}
             aria-label="Toggle sidebar (Ctrl+B)"
           >
-            <PanelLeft size={16} aria-hidden="true" />
+            <PanelLeft size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </Tooltip>
 
-        <Tooltip label="New thread" shortcut="Ctrl+N">
-          <button
-            type="button"
-            className="titlebar-icon-btn pressable hover-surface"
-            onClick={onNewThread}
-            aria-label="New thread (Ctrl+N)"
-          >
-            <Plus size={16} aria-hidden="true" />
-          </button>
-        </Tooltip>
+        {!sidebarOpen && (
+          <Tooltip label="New thread" shortcut="Ctrl+N">
+            <button
+              type="button"
+              className="titlebar-icon-btn pressable ag-inline-reveal"
+              onClick={onNewThread}
+              aria-label="New thread (Ctrl+N)"
+            >
+              <SquarePen size={15} strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
 
         <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            marginLeft: 4,
-            minWidth: 0,
-            flex: 1,
-          }}
+          key={
+            viewLabel
+              ? `view:${viewLabel}`
+              : `crumb:${thread?.id ?? 'none'}:${project?.id ?? 'none'}`
+          }
+          className="ag-titlebar-crumb ag-crumb-fade"
         >
           {viewLabel ? (
-            <span style={{ fontWeight: 600, fontSize: 13, color: 'var(--text-primary)' }}>
+            <span className="ag-titlebar-title" style={{ cursor: 'default' }}>
               {viewLabel}
             </span>
           ) : (
             <>
-              {thread && editingTitle ? (
+              {project && (
+                <>
+                  <span className="ag-titlebar-workspace codex-hide-mini" title={project.rootPath}>
+                    {project.name}
+                  </span>
+                  <span className="ag-titlebar-sep codex-hide-mini" aria-hidden="true">
+                    /
+                  </span>
+                </>
+              )}
+
+              {thread && !isDraft && editingTitle ? (
                 <input
                   autoFocus
                   type="text"
@@ -193,7 +209,7 @@ export function Titlebar({
                     borderRadius: 6,
                     border: '1px solid var(--border-strong)',
                     background: 'var(--bg-canvas)',
-                    fontSize: 13,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                     fontWeight: 500,
                     maxWidth: 280,
                   }}
@@ -201,41 +217,14 @@ export function Titlebar({
               ) : (
                 <button
                   type="button"
+                  className="ag-titlebar-title"
                   onClick={startRename}
-                  disabled={!thread}
-                  title={thread ? 'Click to rename thread' : undefined}
-                  style={{
-                    border: 'none',
-                    background: 'transparent',
-                    padding: '2px 5px',
-                    borderRadius: 6,
-                    fontWeight: 600,
-                    fontSize: 13,
-                    color: 'var(--text-primary)',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap',
-                    cursor: thread ? 'text' : 'default',
-                    maxWidth: 260,
-                  }}
+                  disabled={isDraft}
+                  title={isDraft ? undefined : 'Click to rename thread'}
+                  style={{ cursor: isDraft ? 'default' : 'text' }}
                 >
-                  {thread ? thread.title : project ? project.name : 'SmolCode'}
+                  {thread ? thread.title : project ? 'New thread' : 'SmolCode'}
                 </button>
-              )}
-
-              {project && (
-                <span
-                  className="codex-hide-mini"
-                  style={{
-                    color: 'var(--text-muted)',
-                    fontSize: 12,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {project.name}
-                </span>
               )}
             </>
           )}
@@ -245,43 +234,32 @@ export function Titlebar({
       <div className="titlebar-group" style={{ position: 'relative', flexShrink: 0 }}>
         {project && (
           <div ref={openMenuRef} className="codex-hide-mini" style={{ position: 'relative', display: 'flex' }}>
-            <button
-              type="button"
-              className="codex-pill pressable hover-surface"
-              style={{
-                height: 26,
-                padding: '0 8px',
-                borderTopRightRadius: 0,
-                borderBottomRightRadius: 0,
-                borderRight: 'none',
-                fontSize: 11.5,
-              }}
-              onClick={() => onOpenInEditor(preferredEditor, false)}
-              title={`Open active workspace in ${activeEditorLabel}`}
-            >
-              <ExternalLink size={11.5} aria-hidden="true" />
-              <span>Open</span>
-            </button>
-            <button
-              type="button"
-              className="codex-pill pressable hover-surface"
-              style={{
-                height: 26,
-                padding: '0 5px',
-                borderTopLeftRadius: 0,
-                borderBottomLeftRadius: 0,
-              }}
-              onClick={() => setOpenMenuOpen((v) => !v)}
-              aria-expanded={openMenuOpen}
-              aria-label="Choose external editor"
-            >
-              <ChevronDown size={11} aria-hidden="true" />
-            </button>
+            <div className="ag-split-pill">
+              <button
+                type="button"
+                className="ag-split-pill-main pressable"
+                onClick={() => onOpenInEditor(preferredEditor, false)}
+                title={`Open active workspace in ${activeEditorLabel}`}
+              >
+                <ExternalLink size={12} strokeWidth={1.85} aria-hidden="true" />
+                <span>Open</span>
+              </button>
+              <span className="ag-split-pill-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="ag-split-pill-caret pressable"
+                onClick={() => setOpenMenuOpen((v) => !v)}
+                aria-expanded={openMenuOpen}
+                aria-label="Choose external editor"
+              >
+                <ChevronDown size={11.5} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+            </div>
 
             {openMenuOpen && (
               <FrostedSurface
                 variant="popover"
-                cornerRadius={12}
+                cornerRadius={10}
                 className="codex-popover"
                 role="menu"
                 aria-label="Open workspace in"
@@ -289,14 +267,15 @@ export function Titlebar({
                   position: 'absolute',
                   top: 32,
                   right: 0,
-                  width: 190,
-                  padding: 5,
+                  width: 196,
+                  padding: 4,
                   zIndex: 'var(--z-popover)',
                   '--transform-origin': 'top right',
                 } as React.CSSProperties}
               >
                 {EDITORS.map((ed) => {
                   const Icon = ed.icon;
+                  const isPreferred = ed.id === preferredEditor;
                   return (
                     <button
                       key={ed.id}
@@ -314,14 +293,16 @@ export function Titlebar({
                         gap: 8,
                         padding: '6px 8px',
                         border: 'none',
-                        borderRadius: 7,
-                        background: 'transparent',
-                        fontSize: 12.5,
+                        borderRadius: 6,
+                        background: isPreferred ? 'var(--bg-surface-active)' : 'transparent',
+                        color: 'var(--text-primary)',
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                         textAlign: 'left',
                       }}
                     >
                       <Icon size={13} style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
-                      <span>{ed.label}</span>
+                      <span style={{ flex: 1 }}>{ed.label}</span>
+                      {isPreferred && <Check size={12} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -330,32 +311,38 @@ export function Titlebar({
           </div>
         )}
 
+        {project && <span className="titlebar-divider codex-hide-mini" aria-hidden="true" />}
+
         <Tooltip
           label={miniWindow ? 'Expand window' : 'Pop-out mini mode'}
           shortcut="Ctrl+Shift+M"
         >
           <button
             type="button"
-            className="titlebar-icon-btn pressable hover-surface"
+            className="titlebar-icon-btn pressable"
             data-active={miniWindow}
             onClick={onToggleMiniWindow}
             aria-label={miniWindow ? 'Expand to full window (Ctrl+Shift+M)' : 'Compact mini window (Ctrl+Shift+M)'}
           >
-            {miniWindow ? <Maximize2 size={14} aria-hidden="true" /> : <Minimize2 size={14} aria-hidden="true" />}
+            {miniWindow ? (
+              <Maximize2 size={14.5} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Minimize2 size={14.5} strokeWidth={1.75} aria-hidden="true" />
+            )}
           </button>
         </Tooltip>
 
         <Tooltip label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
           <button
             type="button"
-            className="titlebar-icon-btn pressable hover-surface codex-hide-mini"
+            className="titlebar-icon-btn pressable codex-hide-mini"
             onClick={onToggleTheme}
             aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
           >
             {theme === 'dark' ? (
-              <Sun size={15} aria-hidden="true" />
+              <Sun size={15} strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Moon size={15} aria-hidden="true" />
+              <Moon size={15} strokeWidth={1.75} aria-hidden="true" />
             )}
           </button>
         </Tooltip>
@@ -364,25 +351,21 @@ export function Titlebar({
           <Tooltip label="Toggle Swarm Mission Control">
             <button
               type="button"
-              className="codex-pill pressable hover-surface"
+              className="ag-ghost-btn pressable"
               data-active={swarmOpen}
               onClick={onToggleSwarm}
               aria-label="Toggle Swarm Mission Control"
               style={{
                 height: 26,
                 padding: '0 8px',
-                fontSize: 11.5,
-                borderColor: swarmOpen
-                  ? 'color-mix(in srgb, var(--accent-brand) 48%, var(--border-default))'
-                  : 'var(--border-subtle)',
-                background: swarmOpen ? 'var(--accent-brand-soft)' : 'transparent',
-                color: swarmOpen ? 'var(--text-primary)' : 'var(--text-secondary)',
+                borderRadius: 7,
+                fontSize: 'calc(11.5px * var(--text-scale, 1))',
               }}
             >
               <Network size={12.5} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
               <span>Swarm</span>
               {swarmActiveCount > 0 && (
-                <span className="status-orb" style={{ width: 6, height: 6 }} aria-hidden="true" />
+                <Loader2 size={11} className="spin-subtle" style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
               )}
             </button>
           </Tooltip>
@@ -391,12 +374,12 @@ export function Titlebar({
         <Tooltip label="Toggle terminal" shortcut="Ctrl+J">
           <button
             type="button"
-            className="titlebar-icon-btn pressable hover-surface"
+            className="titlebar-icon-btn pressable"
             data-active={terminalOpen}
             onClick={onToggleTerminal}
             aria-label="Toggle terminal (Ctrl+J)"
           >
-            <SquareTerminal size={15} aria-hidden="true" />
+            <SquareTerminal size={15} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </Tooltip>
       </div>

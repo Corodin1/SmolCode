@@ -115,7 +115,7 @@ export function AttachActionsPopover({
           border: 'none',
           borderRadius: 8,
           background: 'transparent',
-          fontSize: 12.5,
+          fontSize: 'calc(12.5px * var(--text-scale, 1))',
           textAlign: 'left',
         }}
       >
@@ -138,7 +138,7 @@ export function AttachActionsPopover({
           borderRadius: 8,
           background: hasImageGenChip ? 'var(--accent-brand-soft)' : 'transparent',
           color: hasImageGenChip ? 'var(--accent-brand)' : 'inherit',
-          fontSize: 12.5,
+          fontSize: 'calc(12.5px * var(--text-scale, 1))',
           textAlign: 'left',
         }}
       >
@@ -165,7 +165,7 @@ export function AttachActionsPopover({
           border: 'none',
           borderRadius: 8,
           background: 'transparent',
-          fontSize: 12.5,
+          fontSize: 'calc(12.5px * var(--text-scale, 1))',
           textAlign: 'left',
         }}
       >
@@ -189,7 +189,7 @@ export function AttachActionsPopover({
           border: 'none',
           borderRadius: 8,
           background: 'transparent',
-          fontSize: 12.5,
+          fontSize: 'calc(12.5px * var(--text-scale, 1))',
           textAlign: 'left',
         }}
       >
@@ -201,7 +201,7 @@ export function AttachActionsPopover({
           marginTop: 2,
           padding: '5px 9px 3px',
           borderTop: '1px solid var(--border-subtle)',
-          fontSize: 11,
+          fontSize: 'calc(11px * var(--text-scale, 1))',
           color: 'var(--text-muted)',
           display: 'flex',
           alignItems: 'center',
@@ -219,6 +219,7 @@ export function ModelSelectorPopover({
   thread,
   models,
   inferenceProvider,
+  providerAccountTier,
   toolSystem,
   modelCatalogError,
   showAdvancedDualModel,
@@ -230,6 +231,7 @@ export function ModelSelectorPopover({
   thread: ThreadRecord;
   models: OllamaModelInfo[];
   inferenceProvider: InferenceProvider;
+  providerAccountTier?: 'free' | 'paid' | null;
   toolSystem: ToolSystemMode;
   modelCatalogError?: string | null;
   showAdvancedDualModel: boolean;
@@ -240,8 +242,24 @@ export function ModelSelectorPopover({
 }) {
   const dualEnabled = showAdvancedDualModel && inferenceProvider === 'local';
   const [roleTab, setRoleTab] = useState<'main' | 'fast'>('main');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [freeFilterOverride, setFreeFilterOverride] = useState<boolean | null>(null);
   const activeRole = dualEnabled ? roleTab : 'main';
   const selectedName = activeRole === 'fast' ? thread.fastModel : thread.mainModel;
+
+  const hasFreeModels = models.some((m) => m.isFree);
+  const freeOnly = hasFreeModels && (freeFilterOverride ?? providerAccountTier === 'free');
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filteredModels = models.filter((m) => {
+    if (freeOnly && !m.isFree) return false;
+    if (normalizedQuery) {
+      return (
+        m.name.toLowerCase().includes(normalizedQuery) ||
+        (m.displayName?.toLowerCase().includes(normalizedQuery) ?? false)
+      );
+    }
+    return true;
+  });
 
   return (
     <FrostedSurface
@@ -269,7 +287,7 @@ export function ModelSelectorPopover({
             gap: 8,
           }}
         >
-          <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-muted)' }}>
             {PROVIDER_LABELS[inferenceProvider]} Models
           </span>
           <span
@@ -277,7 +295,7 @@ export function ModelSelectorPopover({
             style={{
               height: 20,
               padding: '0 7px',
-              fontSize: 10.5,
+              fontSize: 'calc(10.5px * var(--text-scale, 1))',
               borderColor:
                 toolSystem === 'codemode'
                   ? 'color-mix(in srgb, var(--accent-green) 40%, var(--border-subtle))'
@@ -313,7 +331,7 @@ export function ModelSelectorPopover({
               <Zap size={11} style={{ color: 'var(--accent-amber)' }} aria-hidden="true" />
               <span>Fast Scout</span>
               {pinFastToCpu && (
-                <span className="mono" style={{ fontSize: 9.5, color: 'var(--text-muted)' }}>
+                <span className="mono" style={{ fontSize: 'calc(9.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                   CPU
                 </span>
               )}
@@ -321,9 +339,60 @@ export function ModelSelectorPopover({
           </div>
         )}
 
+        {models.length > 0 && (models.length > 8 || hasFreeModels) && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 4px 6px' }}>
+            {models.length > 8 && (
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter models (e.g. nemotron, free)"
+                aria-label="Filter models"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  height: 26,
+                  padding: '0 8px',
+                  borderRadius: 7,
+                  border: '1px solid var(--border-subtle)',
+                  background: 'var(--bg-canvas)',
+                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
+                  color: 'var(--text-primary)',
+                }}
+              />
+            )}
+            {hasFreeModels && (
+              <button
+                type="button"
+                className="pressable codex-pill"
+                aria-pressed={freeOnly}
+                onClick={() => setFreeFilterOverride(!freeOnly)}
+                title={
+                  providerAccountTier === 'free'
+                    ? 'Free OpenRouter API detected — showing free models you can run'
+                    : 'Toggle free models only'
+                }
+                style={{
+                  height: 26,
+                  padding: '0 8px',
+                  fontSize: 'calc(10.5px * var(--text-scale, 1))',
+                  flexShrink: 0,
+                  borderColor: freeOnly ? 'var(--accent-green)' : 'var(--border-subtle)',
+                  background: freeOnly
+                    ? 'color-mix(in srgb, var(--accent-green) 14%, transparent)'
+                    : 'transparent',
+                  color: freeOnly ? 'var(--accent-green)' : 'var(--text-muted)',
+                }}
+              >
+                {providerAccountTier === 'free' && freeOnly ? 'Free API' : 'Free only'}
+              </button>
+            )}
+          </div>
+        )}
+
         {models.length === 0 ? (
           <div style={{ padding: '8px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 12, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+            <div style={{ fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-muted)', lineHeight: 1.4 }}>
               {inferenceProvider === 'local'
                 ? modelCatalogError || 'No local models detected. Check Settings → Models.'
                 : modelCatalogError ||
@@ -343,7 +412,7 @@ export function ModelSelectorPopover({
                   borderRadius: 7,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-elevated)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                   fontWeight: 500,
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -356,8 +425,12 @@ export function ModelSelectorPopover({
               </button>
             )}
           </div>
+        ) : filteredModels.length === 0 ? (
+          <div style={{ padding: '10px 8px', fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
+            No matching models.
+          </div>
         ) : (
-          models.map((m) => (
+          filteredModels.map((m) => (
             <button
               key={`${activeRole}-${m.name}`}
               type="button"
@@ -385,7 +458,7 @@ export function ModelSelectorPopover({
                 borderRadius: 8,
                 background: m.name === selectedName ? 'var(--bg-surface-active)' : 'transparent',
                 textAlign: 'left',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
               }}
             >
               <Check
@@ -394,6 +467,7 @@ export function ModelSelectorPopover({
                 aria-hidden="true"
               />
               <span
+                title={m.name}
                 style={{
                   flex: 1,
                   minWidth: 0,
@@ -404,7 +478,14 @@ export function ModelSelectorPopover({
               >
                 {shortModelName(m.name)}
               </span>
-              <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 'calc(10.5px * var(--text-scale, 1))',
+                  color: m.isFree ? 'var(--accent-green)' : 'var(--text-muted)',
+                  flexShrink: 0,
+                }}
+              >
                 {m.parameterSize}
               </span>
             </button>
@@ -478,10 +559,10 @@ export function RunControlsPopover({
             aria-hidden="true"
           />
           <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-primary)' }}>
+            <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500, color: 'var(--text-primary)' }}>
               Thinking
             </span>
-            <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               {!thinkingSupported
                 ? 'Unsupported by selected model'
                 : thinkingEnabled
@@ -508,11 +589,11 @@ export function RunControlsPopover({
       {/* Permissions Policy Segmented Control */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 500, color: 'var(--text-secondary)' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'calc(12px * var(--text-scale, 1))', fontWeight: 500, color: 'var(--text-secondary)' }}>
             <Shield size={12.5} aria-hidden="true" />
             <span>Permissions</span>
           </span>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{activeApproval.label}</span>
+          <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>{activeApproval.label}</span>
         </div>
         <div className="ag-segmented" role="radiogroup" aria-label="Permissions Policy">
           {APPROVAL_OPTIONS.map((opt) => {
@@ -532,7 +613,7 @@ export function RunControlsPopover({
             );
           })}
         </div>
-        <span style={{ fontSize: 10.5, color: 'var(--text-muted)', paddingLeft: 2 }}>
+        <span style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)', paddingLeft: 2 }}>
           {activeApproval.hint}
         </span>
       </div>
@@ -566,7 +647,7 @@ export function ImageSizePopover({
         '--transform-origin': 'bottom left',
       } as React.CSSProperties}
     >
-      <div style={{ padding: '4px 8px', fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>
+      <div style={{ padding: '4px 8px', fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-muted)' }}>
         Image Aspect Ratio
       </div>
       {IMAGE_SIZE_OPTIONS.map((opt) => (
@@ -590,7 +671,7 @@ export function ImageSizePopover({
             borderRadius: 7,
             background: 'transparent',
             textAlign: 'left',
-            fontSize: 12,
+            fontSize: 'calc(12px * var(--text-scale, 1))',
           }}
         >
           <Check

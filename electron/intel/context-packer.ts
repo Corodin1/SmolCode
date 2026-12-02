@@ -116,7 +116,7 @@ export function buildImmutableZoneAPrefix(params: {
         osShellRule,
         `- Act on Prefetched Context Slices and Working State; do not re-read unchanged files.`,
         isPlan
-          ? `- PLAN MODE (read-only): Inspect, clarify via request_user_input if needed, call propose_plan, then finish_turn.`
+          ? `- PLAN MODE (read-only): Outline project fundamentals at the active Reasoning depth without writing files or running commands. Clarify via request_user_input if needed, then call propose_plan.`
           : isCodemode
             ? `- Batch reads/edits/checks in \`execute_code\` via \`smolcode.*\`. Verify then finish_turn.`
             : `- Edit using patch_file (oldText/newText) or create_file (or <replace_symbol>/<file_write>). Use patch_hashline only with exact line:hash anchors. Verify then finish_turn.`,
@@ -131,7 +131,7 @@ export function buildImmutableZoneAPrefix(params: {
           `- Read targeted ranges via read_symbol / read_range, then edit using patch_file (exact oldText/newText) or create_file (or <file_write>/<replace_symbol> tags). Reserve patch_hashline for 1-3 line fixes with exact line:hash anchors.`,
           `- If Available Skills lists a matching skill, call read_skill(name) first.`,
           isPlan
-            ? `- PLAN MODE (read-only): Explore without modifying files. Call request_user_input for clarifying choices and propose_plan({ title, summary, steps }) before finish_turn.`
+            ? `- PLAN MODE (read-only): Outline the fundamentals of what the project should look like at the active Reasoning depth. Do NOT write files, emit <file_write> tags, or run commands before approval. Keep repo reads minimal (only key existing files if needed), call request_user_input for clarifying choices, and call propose_plan({ title, summary, architecture, components, stack, designNotes, steps }) when ready.`
             : `- Update approved plan steps via update_plan_step, verify edits, then call finish_turn.`,
           `\n## Reasoning & Engineering Mode\n${effortDirective}`,
         ]
@@ -147,7 +147,7 @@ export function buildImmutableZoneAPrefix(params: {
             ? `- If Available Skills lists a matching skill, call \`await smolcode.skills.read(name)\` inside \`execute_code\`.`
             : `- If Available Skills lists a matching skill, call read_skill(name) first.`,
           isPlan
-            ? `- PLAN MODE (read-only): Explore without modifying files. When interviewing/grilling the user or resolving open design choices, ALWAYS call request_user_input (never plain text questions). When the plan is ready, ALWAYS call propose_plan({ title, summary, steps }) so the user gets the interactive approval button before calling finish_turn.`
+            ? `- PLAN MODE (read-only): Outline the fundamentals of what the project should look like (architecture, core components, stack, design choices, and milestones) scaled to the active Reasoning Mode. Do NOT write files, emit <file_write>/<replace_symbol> tags, scaffold code, or run prep commands before user acceptance. Keep inspection minimal (only key existing files if relevant). When resolving open choices, ALWAYS call request_user_input (never plain text questions). When the outline is ready, ALWAYS call propose_plan({ title, summary, architecture, components, stack, designNotes, steps }).`
             : isCodemode
               ? `- Inside \`execute_code\`, read target ranges/symbols before editing with \`smolcode.fs.patchHashline\` (exact line:hash anchors), \`smolcode.fs.patchFile\`, or \`smolcode.fs.createFile\`. Syntax & diagnostics are auto-checked.`
               : `- Prefer <file_write path="...">...</file_write>, <replace_symbol path="..." symbol="...">...</replace_symbol>, or <replace_range path="..." start="..." end="...">...</replace_range> with complete raw code (no "... existing code ..." placeholders) for new files or multi-line edits. Prefer patch_hashline (exact line:hash anchors) for small 1-3 line fixes; reserve patch_file for short unique blocks. Syntax & diagnostics are auto-checked.`,

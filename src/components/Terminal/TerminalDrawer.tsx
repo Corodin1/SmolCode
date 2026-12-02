@@ -4,12 +4,14 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { Terminal } from '@xterm/xterm';
 import { Eraser, MessageSquarePlus, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AppSettings } from '../../shared/types';
+import { resolveTerminalFontSize } from '../../shared/theme-presets';
+import type { AppSettings, FontSizeScale } from '../../shared/types';
 
 interface TerminalDrawerProps {
   threadId: string | null;
   height: number;
   theme: 'light' | 'dark';
+  fontSizeScale?: FontSizeScale;
   defaultShell: AppSettings['defaultShell'];
   onSendSelectionToComposer: (snippet: string) => void;
   onClose: () => void;
@@ -25,6 +27,7 @@ export function TerminalDrawer({
   threadId,
   height,
   theme,
+  fontSizeScale = 'md',
   defaultShell,
   onSendSelectionToComposer,
   onClose,
@@ -40,6 +43,7 @@ export function TerminalDrawer({
     new Map(),
   );
   const initialThemeRef = useRef(theme);
+  const initialFontSizeRef = useRef(resolveTerminalFontSize(fontSizeScale));
   const tabCounter = useRef(2);
 
   const mountTab = useCallback(
@@ -48,7 +52,7 @@ export function TerminalDrawer({
 
       const term = new Terminal({
         cursorBlink: true,
-        fontSize: 12.5,
+        fontSize: initialFontSizeRef.current,
         fontFamily: "'JetBrains Mono', 'Cascadia Code', monospace",
         theme:
           initialThemeRef.current === 'light'
@@ -139,6 +143,20 @@ export function TerminalDrawer({
   }, [theme]);
 
   useEffect(() => {
+    const nextFontSize = resolveTerminalFontSize(fontSizeScale);
+    initialFontSizeRef.current = nextFontSize;
+    for (const entry of termMapRef.current.values()) {
+      if (entry.term.options.fontSize !== nextFontSize) {
+        entry.term.options.fontSize = nextFontSize;
+        entry.fit.fit();
+        if (entry.ptyId) {
+          void window.smolcode?.resizeTerminal(entry.ptyId, entry.term.cols, entry.term.rows);
+        }
+      }
+    }
+  }, [fontSizeScale]);
+
+  useEffect(() => {
     const active = termMapRef.current.get(activeTabId);
     active?.fit.fit();
   }, [height, activeTabId]);
@@ -226,7 +244,7 @@ export function TerminalDrawer({
                   borderRadius: 6,
                   background: active ? 'var(--bg-surface-active)' : 'transparent',
                   border: active ? '1px solid var(--border-subtle)' : '1px solid transparent',
-                  fontSize: 11.5,
+                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
                   color: active ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
               >
@@ -237,7 +255,7 @@ export function TerminalDrawer({
                     border: 'none',
                     background: 'transparent',
                     padding: 0,
-                    fontSize: 11.5,
+                    fontSize: 'calc(11.5px * var(--text-scale, 1))',
                     cursor: 'pointer',
                   }}
                 >
@@ -295,7 +313,7 @@ export function TerminalDrawer({
               borderRadius: 5,
               border: '1px solid var(--border-subtle)',
               background: 'var(--bg-surface)',
-              fontSize: 11,
+              fontSize: 'calc(11px * var(--text-scale, 1))',
             }}
           >
             <option value="auto">Auto</option>
@@ -316,7 +334,7 @@ export function TerminalDrawer({
               borderRadius: 5,
               border: '1px solid var(--border-subtle)',
               background: 'var(--bg-surface)',
-              fontSize: 11,
+              fontSize: 'calc(11px * var(--text-scale, 1))',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 4,

@@ -1,6 +1,7 @@
 import type {
   AccentColor,
   CustomThemeDefinition,
+  FontSizeScale,
   GlassIntensity,
   ThemeMode,
   ThemePreset,
@@ -19,7 +20,18 @@ export interface ThemePresetMeta {
 }
 
 export const THEME_PRESETS: ThemePresetMeta[] = [
-  // Dark Themes (15)
+  // Dark Themes (16)
+  {
+    id: 'blackHole',
+    label: 'blackHole',
+    tagline: 'Event horizon OLED',
+    base: 'dark',
+    sidebarBg: '#0a0a0a',
+    canvasBg: '#000000',
+    elevatedBg: '#000000',
+    symbolColor: '#ffffff',
+    defaultAccent: 'blue',
+  },
   {
     id: 'obsidian',
     label: 'Obsidian',
@@ -483,7 +495,7 @@ export function resolveActiveCustomTheme(
 
 export function resolveTitlebarColors(
   theme: ThemeMode,
-  preset: ThemePreset = 'obsidian',
+  preset: ThemePreset = 'blackHole',
   systemDark = true,
   activeCustomTheme?: CustomThemeDefinition | null,
 ): { color: string; symbolColor: string; backgroundColor: string } {
@@ -506,7 +518,7 @@ export function resolveTitlebarColors(
   const fallback =
     effectiveMode === 'light'
       ? THEME_PRESETS.find((p) => p.id === 'alabaster')!
-      : THEME_PRESETS.find((p) => p.id === 'obsidian')!;
+      : THEME_PRESETS.find((p) => p.id === 'blackHole')!;
   return {
     color: fallback.sidebarBg,
     symbolColor: fallback.symbolColor,
@@ -524,8 +536,8 @@ export interface WindowMaterialConfig {
 
 export function resolveWindowMaterial(
   theme: ThemeMode,
-  preset: ThemePreset = 'obsidian',
-  glassIntensity: GlassIntensity = 'subtle',
+  preset: ThemePreset = 'blackHole',
+  glassIntensity: GlassIntensity = 'off',
   systemDark = true,
   activeCustomTheme?: CustomThemeDefinition | null,
 ): WindowMaterialConfig {
@@ -550,7 +562,7 @@ export function resolveWindowMaterial(
       ? meta
       : effectiveMode === 'light'
         ? THEME_PRESETS.find((p) => p.id === 'alabaster')!
-        : THEME_PRESETS.find((p) => p.id === 'obsidian')!;
+        : THEME_PRESETS.find((p) => p.id === 'blackHole')!;
 
   const useAcrylic = glassIntensity !== 'off' && resolved.id !== 'high-contrast';
   return {
@@ -560,4 +572,18 @@ export function resolveWindowMaterial(
     overlayColor: useAcrylic ? '#00000000' : resolved.sidebarBg,
     symbolColor: resolved.symbolColor,
   };
+}
+
+export function resolveTextScaleFactor(scale?: FontSizeScale): number {
+  if (typeof scale === 'number' && Number.isFinite(scale)) {
+    return Math.min(1.3, Math.max(0.8, Number(scale.toFixed(3))));
+  }
+  if (scale === 'sm') return 0.875;
+  if (scale === 'lg') return 1.15;
+  return 1;
+}
+
+export function resolveTerminalFontSize(scale?: FontSizeScale): number {
+  const factor = resolveTextScaleFactor(scale);
+  return Math.round(12.5 * factor * 2) / 2;
 }

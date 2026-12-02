@@ -383,12 +383,31 @@ export const PLANNING_TOOLS: OllamaToolDef[] = [
     function: {
       name: 'propose_plan',
       description:
-        'Publish a structured step-by-step implementation plan for user review and approval.',
+        'Publish a structured project fundamentals plan (architecture, components, stack, design notes, and milestone steps) for user review and approval.',
       parameters: {
         type: 'object',
         properties: {
           title: { type: 'string' },
           summary: { type: 'string' },
+          architecture: {
+            type: 'string',
+            description: 'High-level project architecture and data/control flow summary.',
+          },
+          components: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Core modules, views, or subsystems that make up the project.',
+          },
+          stack: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Key technologies, libraries, or runtime choices.',
+          },
+          designNotes: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Important trade-offs, invariants, or edge-case decisions.',
+          },
           steps: {
             type: 'array',
             items: { type: 'string' },
@@ -600,7 +619,6 @@ export function buildToolListForThread(
       ? [
           EXECUTE_CODE_TOOL,
           ...PLANNING_TOOLS,
-          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ]
       : [
@@ -646,7 +664,6 @@ export function buildToolListForThread(
       ? [
           ...readOnly,
           ...PLANNING_TOOLS,
-          ...(allowSwarmAndSubagents ? [SPAWN_SUBAGENT_TOOL, ...SWARM_TOOLS] : []),
           FINISH_TOOL,
         ]
       : [

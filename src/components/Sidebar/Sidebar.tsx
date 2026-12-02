@@ -99,75 +99,54 @@ export function Sidebar({
       style={{ width }}
       aria-label="Workspace and thread navigation"
     >
-      {/* Primary Codex Navigation */}
-      <div style={{ padding: '10px 10px 6px', display: 'flex', flexDirection: 'column', gap: 2 }}>
+      {/* Primary Navigation */}
+      <div className="sidebar-top-nav">
         <button
           type="button"
-          className="pressable hover-surface"
+          className="sidebar-primary-btn pressable"
           onClick={() => onNewThread(projects[0]?.id)}
-          style={{
-            width: '100%',
-            height: 33,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '0 10px',
-            marginBottom: 4,
-            borderRadius: 8,
-            border: '1px solid var(--border-subtle)',
-            background: 'var(--bg-elevated)',
-            color: 'var(--text-primary)',
-            fontSize: 13,
-            fontWeight: 500,
-          }}
         >
-          <SquarePen size={14} aria-hidden="true" />
+          <SquarePen size={13.5} strokeWidth={1.8} style={{ color: 'var(--text-secondary)' }} aria-hidden="true" />
           <span style={{ flex: 1, textAlign: 'left' }}>New thread</span>
-          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-            Ctrl+N
-          </span>
+          <kbd className="ag-kbd-hint">Ctrl+N</kbd>
         </button>
 
         <button
           type="button"
-          className="sidebar-nav-btn pressable hover-surface"
+          className="sidebar-nav-btn pressable"
           data-active={centerView === 'automations'}
           onClick={() => onNavigateView('automations')}
         >
-          <Clock size={14} aria-hidden="true" />
+          <Clock size={14} strokeWidth={1.75} aria-hidden="true" />
           <span style={{ flex: 1 }}>Automations</span>
           {automationsCount > 0 && (
-            <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {automationsCount}
-            </span>
+            <span className="sidebar-nav-badge">{automationsCount}</span>
           )}
         </button>
 
         <button
           type="button"
-          className="sidebar-nav-btn pressable hover-surface"
+          className="sidebar-nav-btn pressable"
           data-active={centerView === 'skills'}
           onClick={() => onNavigateView('skills')}
         >
-          <Sparkles size={14} aria-hidden="true" />
+          <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
           <span style={{ flex: 1 }}>Skills</span>
           {skillsCount > 0 && (
-            <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              {skillsCount}
-            </span>
+            <span className="sidebar-nav-badge">{skillsCount}</span>
           )}
         </button>
 
         <button
           type="button"
-          className="sidebar-nav-btn pressable hover-surface"
+          className="sidebar-nav-btn pressable"
           data-active={centerView === 'mcp'}
           onClick={() => onNavigateView('mcp')}
         >
-          <Plug size={14} aria-hidden="true" />
+          <Plug size={14} strokeWidth={1.75} aria-hidden="true" />
           <span style={{ flex: 1 }}>MCP</span>
           {mcpCount > 0 && (
-            <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span className="sidebar-nav-badge">
               {enabledMcpCount > 0 ? `${enabledMcpCount}/${mcpCount}` : mcpCount}
             </span>
           )}
@@ -175,91 +154,49 @@ export function Sidebar({
       </div>
 
       {/* Threads Header + Search/Filter/Add Workspace */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '8px 12px 4px',
-          borderTop: '1px solid var(--border-subtle)',
-          gap: 4,
-        }}
-      >
-        <span
-          style={{
-            fontSize: 11.5,
-            fontWeight: 600,
-            color: 'var(--text-muted)',
-          }}
-        >
-          Threads
-        </span>
+      <div className="sidebar-section-header">
+        <span className="sidebar-section-label">Threads</span>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
           <button
             type="button"
-            className="pressable hover-surface"
+            className="sidebar-header-icon-btn pressable"
+            data-active={searchOpen}
+            aria-pressed={searchOpen}
             onClick={() => setSearchOpen((v) => !v)}
             aria-label="Search and filter threads"
             title="Filter & sort threads"
-            style={{
-              width: 26,
-              height: 26,
-              border: 'none',
-              borderRadius: 7,
-              background: searchOpen ? 'var(--bg-surface-active)' : 'transparent',
-              color: 'var(--text-secondary)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
           >
-            <Search size={13} aria-hidden="true" />
+            <Search size={13.5} strokeWidth={1.75} aria-hidden="true" />
           </button>
 
           <button
             type="button"
-            className="pressable hover-surface titlebar-icon-btn"
+            className="sidebar-header-icon-btn pressable"
             data-active={filterMode === 'unread'}
+            aria-pressed={filterMode === 'unread'}
             onClick={() => setFilterMode((m) => (m === 'all' ? 'unread' : 'all'))}
             aria-label={filterMode === 'unread' ? 'Show all threads' : 'Show unread threads'}
             title={filterMode === 'unread' ? 'Showing unread' : 'Filter unread'}
-            style={{
-              width: 26,
-              height: 26,
-              borderRadius: 7,
-              background: filterMode === 'unread' ? 'var(--accent-blue-soft)' : 'transparent',
-              color: filterMode === 'unread' ? 'var(--accent-blue)' : 'var(--text-secondary)',
-            }}
+            style={filterMode === 'unread' ? { color: 'var(--accent-brand)' } : undefined}
           >
-            <SlidersHorizontal size={13} aria-hidden="true" />
+            <SlidersHorizontal size={13.5} strokeWidth={1.75} aria-hidden="true" />
           </button>
 
           <button
             type="button"
-            className="pressable hover-surface"
+            className="sidebar-header-icon-btn pressable"
             onClick={onAddProject}
             aria-label="Open repository folder"
             title="Add project folder"
-            style={{
-              width: 26,
-              height: 26,
-              border: 'none',
-              borderRadius: 7,
-              background: 'transparent',
-              color: 'var(--text-secondary)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
           >
-            <FolderPlus size={14} aria-hidden="true" />
+            <FolderPlus size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       </div>
 
       {searchOpen && (
-        <div style={{ padding: '4px 10px 6px', display: 'flex', flexDirection: 'column', gap: 5 }}>
+        <div className="ag-panel-reveal" style={{ padding: '4px 10px 6px', display: 'flex', flexDirection: 'column', gap: 5 }}>
           <div
             className="codex-input-shell"
             style={{
@@ -286,7 +223,7 @@ export function Sidebar({
                 border: 'none',
                 background: 'transparent',
                 outline: 'none',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 minWidth: 0,
               }}
             />
@@ -308,7 +245,7 @@ export function Sidebar({
               </button>
             )}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-muted)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
             <span>Sort by</span>
             <button
               type="button"
@@ -317,7 +254,7 @@ export function Sidebar({
                 border: 'none',
                 background: 'transparent',
                 color: 'var(--text-secondary)',
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
                 cursor: 'pointer',
                 padding: '1px 4px',
               }}
@@ -335,7 +272,7 @@ export function Sidebar({
             <div
               style={{
                 padding: '3px 8px',
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
                 fontWeight: 600,
                 color: 'var(--text-muted)',
               }}
@@ -365,7 +302,7 @@ export function Sidebar({
               padding: '20px 10px',
               textAlign: 'center',
               color: 'var(--text-muted)',
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <p style={{ margin: '0 0 10px 0' }}>No project folder added yet.</p>
@@ -379,7 +316,7 @@ export function Sidebar({
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-surface)',
                 color: 'var(--text-primary)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -420,7 +357,7 @@ export function Sidebar({
                       border: 'none',
                       padding: 0,
                       color: 'var(--text-primary)',
-                      fontSize: 12.5,
+                      fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       fontWeight: 600,
                     }}
                   >
@@ -518,7 +455,7 @@ export function Sidebar({
                         borderRadius: 6,
                         background: 'transparent',
                         textAlign: 'left',
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                       }}
                     >
                       Environment setup
@@ -538,7 +475,7 @@ export function Sidebar({
                         borderRadius: 6,
                         background: 'transparent',
                         textAlign: 'left',
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                         color: 'var(--accent-red)',
                         display: 'flex',
                         alignItems: 'center',
@@ -552,7 +489,7 @@ export function Sidebar({
                 )}
 
                 {open && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 6 }}>
+                  <div className="ag-thread-list-reveal" style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 6 }}>
                     {projectThreads.map((th) => (
                       <ThreadRow
                         key={th.id}
@@ -592,7 +529,7 @@ export function Sidebar({
           >
             <Archive size={14} aria-hidden="true" />
             <span style={{ flex: 1 }}>Archived</span>
-            <span className="mono tabular-nums" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            <span className="mono tabular-nums" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               {archivedCount}
             </span>
           </button>

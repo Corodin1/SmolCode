@@ -512,6 +512,47 @@
   --surface-sheen: rgba(42, 161, 152, 0.08);
 }
 
+[data-preset='blackHole'] {
+  color-scheme: dark;
+  --bg-sidebar: #0a0a0a;
+  --bg-canvas: #000000;
+  --bg-elevated: #000000;
+  --bg-surface: #0f0f0f;
+  --bg-surface-hover: #1c1c1c;
+  --bg-surface-active: #2b2b2b;
+  --bg-composer: #0d0d0d;
+  --bg-scrim: rgba(10, 10, 10, 0.78);
+  --border-subtle: #232323;
+  --border-default: #383838;
+  --border-strong: #525252;
+  --text-primary: #ffffff;
+  --text-secondary: #b8b8b8;
+  --text-muted: #808080;
+  --text-inverted: #000000;
+  --accent-brand: #4474d5;
+  --accent-brand-soft: rgba(68, 116, 213, 0.17);
+  --accent-primary: #4474d5;
+  --accent-primary-fg: #ffffff;
+  --focus-ring: #4474d5;
+  --tok-kw: #ffc799;
+  --tok-str: #99ffe4;
+  --tok-num: #ffc799;
+  --tok-com: #666666;
+  --tok-fn: #ffffff;
+  --tok-type: #99ffe4;
+  --surface-sheen: rgba(255, 255, 255, 0.08);
+  --hero-glow-alpha: 0.16;
+  --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--border-default);
+  --shadow-composer: 0 8px 28px rgba(0, 0, 0, 0.38);
+  --bloom-primary:
+    0 0 16px -2px rgba(68, 116, 213, 0.52),
+    0 2px 8px rgba(68, 116, 213, 0.26);
+  --bloom-brand:
+    0 0 14px -2px rgba(68, 116, 213, 0.44),
+    0 0 0 1px rgba(68, 116, 213, 0.28);
+  --bloom-brand-soft: 0 0 12px -3px rgba(68, 116, 213, 0.32);
+}
+
 [data-preset='vesper'] {
   color-scheme: dark;
   --bg-sidebar: #0c0c0c;
@@ -659,6 +700,13 @@
   --accent-primary: #3b82f6;
   --accent-primary-fg: #ffffff;
   --focus-ring: #60a5fa;
+}
+[data-preset='blackHole'][data-accent='blue'] {
+  --accent-brand: #4474d5;
+  --accent-brand-soft: rgba(68, 116, 213, 0.17);
+  --accent-primary: #4474d5;
+  --accent-primary-fg: #ffffff;
+  --focus-ring: #4474d5;
 }
 [data-theme='light'][data-accent='blue'] {
   --accent-brand: #2563eb;
@@ -853,18 +901,21 @@
 
 :root,
 [data-font-size='md'] {
+  --text-scale: 1;
   --text-base-size: 14px;
   --text-code-size: 12.5px;
 }
 
 [data-font-size='sm'] {
-  --text-base-size: 13px;
-  --text-code-size: 11.5px;
+  --text-scale: 0.875;
+  --text-base-size: calc(14px * var(--text-scale));
+  --text-code-size: calc(12.5px * var(--text-scale));
 }
 
 [data-font-size='lg'] {
-  --text-base-size: 15px;
-  --text-code-size: 13.5px;
+  --text-scale: 1.15;
+  --text-base-size: calc(14px * var(--text-scale));
+  --text-code-size: calc(12.5px * var(--text-scale));
 }
 
 :root {

@@ -33,7 +33,7 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
                 className="codex-pill mono"
                 style={{
                   height: 19,
-                  fontSize: 10,
+                  fontSize: 'calc(10px * var(--text-scale, 1))',
                   padding: '0 6px',
                   borderColor:
                     workingCount > 0
@@ -49,7 +49,7 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
                   className="codex-pill mono"
                   style={{
                     height: 19,
-                    fontSize: 10,
+                    fontSize: 'calc(10px * var(--text-scale, 1))',
                     padding: '0 6px',
                     borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, var(--border-subtle))',
                     color: 'var(--accent-amber)',
@@ -73,7 +73,7 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
           style={{
             height: 27,
             padding: '0 10px',
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
             fontWeight: 550,
             color: 'var(--text-primary)',
             borderColor: 'color-mix(in srgb, var(--accent-brand) 38%, var(--border-default))',
@@ -108,7 +108,7 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
                 )}
                 <Bot size={11} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
                 <span className="mono">@{w.name}</span>
-                <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>{w.role}</span>
+                <span style={{ color: 'var(--text-muted)', fontSize: 'calc(10px * var(--text-scale, 1))' }}>{w.role}</span>
               </button>
             );
           })}
@@ -128,7 +128,7 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
       )}
 
       {errCount > 0 && (
-        <div style={{ fontSize: 11, color: 'var(--accent-red)' }}>
+        <div style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--accent-red)' }}>
           {errCount} worker{errCount === 1 ? '' : 's'} reported an issue — inspect in Mission Control.
         </div>
       )}

@@ -48,13 +48,13 @@ export function ArchivedThreadsView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Back</span>
           </button>
-          <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Archived Threads</h1>
+          <h1 style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))', fontWeight: 600 }}>Archived Threads</h1>
         </div>
       </div>
 
@@ -84,13 +84,13 @@ export function ArchivedThreadsView({
                 border: 'none',
                 background: 'transparent',
                 outline: 'none',
-                fontSize: 13,
+                fontSize: 'calc(13px * var(--text-scale, 1))',
               }}
             />
           </div>
 
           {archived.length === 0 ? (
-            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
+            <div style={{ padding: 36, textAlign: 'center', color: 'var(--text-muted)', fontSize: 'calc(13px * var(--text-scale, 1))' }}>
               No archived threads.
             </div>
           ) : (
@@ -110,8 +110,8 @@ export function ArchivedThreadsView({
                   }}
                 >
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 500, fontSize: 13 }}>{th.title}</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <div style={{ fontWeight: 500, fontSize: 'calc(13px * var(--text-scale, 1))' }}>{th.title}</div>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       {proj?.name ?? 'Workspace'} · {formatRelativeTime(th.updatedAt)}
                     </div>
                   </div>
@@ -125,7 +125,7 @@ export function ArchivedThreadsView({
                       borderRadius: 7,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,

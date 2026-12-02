@@ -8,6 +8,7 @@ export interface LoopGuardResult {
 
 export interface LoopGuardOptions {
   compactMode?: boolean;
+  planMode?: boolean;
 }
 
 export interface StepSpinResult {
@@ -69,6 +70,7 @@ function canonicalStringify(value: unknown): string {
 
 export class LoopGuard {
   private readonly compactMode: boolean;
+  private readonly planMode: boolean;
   private callCounts = new Map<string, number>();
   private errorStreaks = new Map<string, number>();
   private keyErrorCounts = new Map<string, number>();
@@ -83,6 +85,7 @@ export class LoopGuard {
 
   constructor(options?: LoopGuardOptions) {
     this.compactMode = Boolean(options?.compactMode);
+    this.planMode = Boolean(options?.planMode);
   }
 
   getMutationEpoch(): number {
@@ -189,12 +192,38 @@ export class LoopGuard {
       return { action: 'allow', streak: this.consecutiveReadOnlySteps };
     }
     this.consecutiveReadOnlySteps += 1;
-    const nudgeThreshold = this.compactMode ? 4 : 6;
-    const strongThreshold = this.compactMode ? 7 : 9;
+    const nudgeThreshold = this.planMode
+      ? this.compactMode
+        ? 3
+        : 4
+      : this.compactMode
+        ? 4
+        : 6;
+    const strongThreshold = this.planMode
+      ? this.compactMode
+        ? 5
+        : 6
+      : this.compactMode
+        ? 7
+        : 9;
     if (this.consecutiveReadOnlySteps < nudgeThreshold) {
       return { action: 'allow', streak: this.consecutiveReadOnlySteps };
     }
     const inspectedList = (params.inspectedFiles ?? []).slice(-5).join(', ');
+    if (this.planMode) {
+      if (this.consecutiveReadOnlySteps >= strongThreshold) {
+        return {
+          action: 'nudge',
+          streak: this.consecutiveReadOnlySteps,
+          reason: `You have spent ${this.consecutiveReadOnlySteps} consecutive steps inspecting files in Plan Mode (${inspectedList || 'repo context already loaded'}). Stop scanning now—outline the project fundamentals and call propose_plan (or request_user_input if an essential choice is unclear).`,
+        };
+      }
+      return {
+        action: 'nudge',
+        streak: this.consecutiveReadOnlySteps,
+        reason: `You have run ${this.consecutiveReadOnlySteps} read-only steps in Plan Mode. Use what you already know to outline the project fundamentals and call propose_plan (or request_user_input).`,
+      };
+    }
     if (this.consecutiveReadOnlySteps >= strongThreshold) {
       return {
         action: 'nudge',

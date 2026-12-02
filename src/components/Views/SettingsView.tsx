@@ -10,14 +10,13 @@ import {
   Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { ACCENT_SWATCHES, THEME_PRESETS } from '../../shared/theme-presets';
+import { ACCENT_SWATCHES, THEME_PRESETS, resolveTextScaleFactor } from '../../shared/theme-presets';
 import type {
   AccentColor,
   AppSettings,
   ApprovalPolicy,
   CloudProvider,
   CodeFontFamily,
-  FontSizeScale,
   GlassIntensity,
   ImageModelDownloadProgress,
   ImageModelPresetId,
@@ -46,6 +45,7 @@ interface SettingsViewProps {
   onChangeTab: (tab: SettingsTab) => void;
   settings: AppSettings;
   models: OllamaModelInfo[];
+  providerAccountTier?: 'free' | 'paid' | null;
   providerStatuses?: ProviderKeyStatus[];
   modelCatalogError?: string | null;
   loadingModels?: boolean;
@@ -78,6 +78,7 @@ export function SettingsView({
   onChangeTab,
   settings,
   models,
+  providerAccountTier = null,
   providerStatuses = [],
   modelCatalogError = null,
   loadingModels = false,
@@ -91,7 +92,23 @@ export function SettingsView({
   onClearProviderApiKey,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [prevSyncedSettings, setPrevSyncedSettings] = useState<AppSettings>(settings);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  if (settings !== prevSyncedSettings) {
+    setPrevSyncedSettings(settings);
+    setDraft((prev) => ({
+      ...prev,
+      fontSize: settings.fontSize,
+      uiDensity: settings.uiDensity,
+      theme: settings.theme,
+      themePreset: settings.themePreset,
+      accentColor: settings.accentColor,
+      glassIntensity: settings.glassIntensity,
+      activeCustomThemeId: settings.activeCustomThemeId,
+      customThemes: settings.customThemes,
+    }));
+  }
 
   const [envProjectId, setEnvProjectId] = useState(activeProject?.id ?? projects[0]?.id ?? '');
   const [projEnv, setProjEnv] = useState<ProjectEnvironment>({
@@ -204,16 +221,16 @@ export function SettingsView({
               display: 'inline-flex',
               alignItems: 'center',
               gap: 6,
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
             }}
           >
             <ArrowLeft size={13} aria-hidden="true" />
             <span>Back</span>
           </button>
-          <h1 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Settings</h1>
+          <h1 style={{ margin: 0, fontSize: 'calc(16px * var(--text-scale, 1))', fontWeight: 600 }}>Settings</h1>
         </div>
         {savedNotice && (
-          <span role="status" style={{ fontSize: 12, color: 'var(--accent-green)' }}>
+          <span role="status" style={{ fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--accent-green)' }}>
             Saved
           </span>
         )}
@@ -254,8 +271,8 @@ export function SettingsView({
           <div style={{ maxWidth: 640, display: 'flex', flexDirection: 'column', gap: 18 }}>
             {tab === 'general' && (
               <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>General</h2>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>General</h2>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                   <span style={{ fontWeight: 500 }}>Preferred External Editor</span>
                   <select
                     value={draft.preferredEditor}
@@ -279,7 +296,7 @@ export function SettingsView({
                   </select>
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                   <span style={{ fontWeight: 500 }}>Integrated Terminal Shell</span>
                   <select
                     value={draft.defaultShell}
@@ -304,7 +321,7 @@ export function SettingsView({
                   </select>
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                   <span style={{ fontWeight: 500 }}>Default Approval Policy</span>
                   <select
                     value={draft.defaultApprovalPolicy}
@@ -337,12 +354,12 @@ export function SettingsView({
                     borderRadius: 10,
                     border: '1px solid var(--border-subtle)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 12.5,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   }}
                 >
                   <div>
                     <div style={{ fontWeight: 500 }}>Internet Lookup via Obscura (web_lookup)</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       Allow the agent to look up external documentation and package APIs using the bundled Obscura browser.
                     </div>
                   </div>
@@ -363,12 +380,12 @@ export function SettingsView({
                     borderRadius: 10,
                     border: '1px solid var(--border-subtle)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 12.5,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   }}
                 >
                   <div>
                     <div style={{ fontWeight: 500 }}>Auto-Open Swarm Mission Control</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       Automatically dock the Antigravity Swarm pane when a multi-agent swarm begins.
                     </div>
                   </div>
@@ -389,12 +406,12 @@ export function SettingsView({
                     borderRadius: 10,
                     border: '1px solid var(--border-subtle)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 12.5,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   }}
                 >
                   <div>
                     <div style={{ fontWeight: 500 }}>Show Token & Speed Telemetry</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       Display per-turn model, tok/s, and KV cache efficiency indicators in the thread.
                     </div>
                   </div>
@@ -409,10 +426,10 @@ export function SettingsView({
 
             {tab === 'appearance' && (
               <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Appearance</h2>
+                <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>Appearance</h2>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>Color Mode</span>
+                  <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Color Mode</span>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                     {(['dark', 'light', 'system'] as ThemeMode[]).map((mode) => {
                       const active = draft.theme === mode;
@@ -427,7 +444,7 @@ export function SettingsView({
                               mode === 'light' && matchingPreset?.base !== 'light'
                                 ? 'alabaster'
                                 : mode === 'dark' && matchingPreset?.base !== 'dark'
-                                  ? 'obsidian'
+                                  ? 'blackHole'
                                   : undefined;
                             void applySettings({
                               theme: mode,
@@ -444,7 +461,7 @@ export function SettingsView({
                             background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
                             textTransform: 'capitalize',
                             fontWeight: 500,
-                            fontSize: 13,
+                            fontSize: 'calc(13px * var(--text-scale, 1))',
                           }}
                         >
                           {mode}
@@ -457,7 +474,7 @@ export function SettingsView({
                 <CustomThemeEditor
                   customThemes={draft.customThemes ?? []}
                   activeCustomThemeId={draft.activeCustomThemeId ?? null}
-                  activePresetId={draft.themePreset ?? 'obsidian'}
+                  activePresetId={draft.themePreset ?? 'blackHole'}
                   onActivateCustomTheme={async (ct) => {
                     await applySettings({
                       activeCustomThemeId: ct.id,
@@ -478,10 +495,10 @@ export function SettingsView({
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>
                       Theme Presets ({THEME_PRESETS.length})
                     </span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       Dark &amp; Light studio palettes
                     </span>
                   </div>
@@ -492,7 +509,7 @@ export function SettingsView({
                       <div key={groupBase} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <span
                           style={{
-                            fontSize: 10.5,
+                            fontSize: 'calc(10.5px * var(--text-scale, 1))',
                             fontWeight: 600,
                             letterSpacing: '0.06em',
                             textTransform: 'uppercase',
@@ -595,7 +612,7 @@ export function SettingsView({
                                   <div style={{ minWidth: 0 }}>
                                     <div
                                       style={{
-                                        fontSize: 12,
+                                        fontSize: 'calc(12px * var(--text-scale, 1))',
                                         fontWeight: 550,
                                         overflow: 'hidden',
                                         textOverflow: 'ellipsis',
@@ -605,7 +622,7 @@ export function SettingsView({
                                       {preset.label}
                                     </div>
                                     {preset.tagline && (
-                                      <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                                      <div style={{ fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                                         {preset.tagline}
                                       </div>
                                     )}
@@ -624,7 +641,7 @@ export function SettingsView({
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 500 }}>Accent Color</span>
+                  <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Accent Color</span>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     {ACCENT_SWATCHES.map((sw) => {
                       const active = (draft.accentColor ?? 'blue') === sw.id;
@@ -665,7 +682,7 @@ export function SettingsView({
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Interface Density</span>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Interface Density</span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       {(['compact', 'comfortable', 'spacious'] as UiDensity[]).map((d) => {
                         const active = (draft.uiDensity ?? 'comfortable') === d;
@@ -684,7 +701,7 @@ export function SettingsView({
                                 : '1px solid var(--border-default)',
                               background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
                               textTransform: 'capitalize',
-                              fontSize: 12,
+                              fontSize: 'calc(12px * var(--text-scale, 1))',
                               fontWeight: 500,
                             }}
                           >
@@ -696,46 +713,105 @@ export function SettingsView({
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Text Scale</span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      {(
-                        [
-                          { id: 'sm', label: 'Small' },
-                          { id: 'md', label: 'Default' },
-                          { id: 'lg', label: 'Large' },
-                        ] as Array<{ id: FontSizeScale; label: string }>
-                      ).map((sz) => {
-                        const active = (draft.fontSize ?? 'md') === sz.id;
-                        return (
-                          <button
-                            key={sz.id}
-                            type="button"
-                            className="pressable hover-surface"
-                            onClick={() => void applySettings({ fontSize: sz.id })}
+                    {(() => {
+                      const scaleFactor = resolveTextScaleFactor(draft.fontSize);
+                      const percent = Math.round(scaleFactor * 100);
+                      const clampedPct = Math.min(120, Math.max(85, percent));
+                      const fillPct = ((clampedPct - 85) / (120 - 85)) * 100;
+                      return (
+                        <>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <label
+                              htmlFor="settings-text-scale-slider"
+                              style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}
+                            >
+                              Text Scale
+                            </label>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                              {percent !== 100 && (
+                                <button
+                                  type="button"
+                                  className="pressable"
+                                  onClick={() => void applySettings({ fontSize: 1 })}
+                                  style={{
+                                    border: 'none',
+                                    background: 'transparent',
+                                    padding: '0 4px',
+                                    color: 'var(--accent-brand)',
+                                    fontSize: 'calc(11px * var(--text-scale, 1))',
+                                    fontWeight: 500,
+                                  }}
+                                >
+                                  Reset
+                                </button>
+                              )}
+                              <span
+                                className="mono tabular-nums"
+                                style={{
+                                  fontSize: 'calc(11.5px * var(--text-scale, 1))',
+                                  fontWeight: 600,
+                                  color: 'var(--text-primary)',
+                                  padding: '1px 6px',
+                                  borderRadius: 5,
+                                  border: '1px solid var(--border-subtle)',
+                                  background: 'var(--bg-elevated)',
+                                }}
+                              >
+                                {percent}%
+                              </span>
+                            </div>
+                          </div>
+                          <div
                             style={{
-                              flex: 1,
                               height: 32,
+                              display: 'flex',
+                              alignItems: 'center',
+                              padding: '0 10px',
                               borderRadius: 8,
-                              border: active
-                                ? '1.5px solid var(--accent-brand)'
-                                : '1px solid var(--border-default)',
-                              background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
-                              fontSize: 12,
-                              fontWeight: 500,
+                              border: '1px solid var(--border-default)',
+                              background: 'var(--bg-elevated)',
                             }}
                           >
-                            {sz.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                            <input
+                              id="settings-text-scale-slider"
+                              type="range"
+                              min={85}
+                              max={120}
+                              step={5}
+                              value={clampedPct}
+                              aria-label="Text Scale"
+                              aria-valuetext={`${percent}%`}
+                              className="ag-range-slider"
+                              style={{ '--slider-pct': `${fillPct}%` } as React.CSSProperties}
+                              onChange={(e) => {
+                                const nextPct = Number(e.target.value);
+                                void applySettings({ fontSize: Number((nextPct / 100).toFixed(2)) });
+                              }}
+                            />
+                          </div>
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              fontSize: 'calc(10.5px * var(--text-scale, 1))',
+                              color: 'var(--text-muted)',
+                              padding: '0 2px',
+                            }}
+                          >
+                            <span>85%</span>
+                            <span>100%</span>
+                            <span>120%</span>
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Frosted Glass & Acrylic</span>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Frosted Glass & Acrylic</span>
+                    <span style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                       Controls Windows 11 Acrylic translucency and color-shifted frosted blur on floating panels.
                     </span>
                   </div>
@@ -757,7 +833,7 @@ export function SettingsView({
                               : '1px solid var(--border-default)',
                             background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
                             textTransform: 'capitalize',
-                            fontSize: 12,
+                            fontSize: 'calc(12px * var(--text-scale, 1))',
                             fontWeight: 500,
                           }}
                         >
@@ -769,7 +845,7 @@ export function SettingsView({
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                     <span style={{ fontWeight: 500 }}>Code &amp; Terminal Font</span>
                     <select
                       value={draft.codeFont ?? 'jetbrains'}
@@ -793,7 +869,7 @@ export function SettingsView({
                   </label>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Message Layout</span>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Message Layout</span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       {(
                         [
@@ -817,7 +893,7 @@ export function SettingsView({
                                 ? '1.5px solid var(--accent-brand)'
                                 : '1px solid var(--border-default)',
                               background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
-                              fontSize: 12,
+                              fontSize: 'calc(12px * var(--text-scale, 1))',
                               fontWeight: 500,
                             }}
                           >
@@ -831,7 +907,7 @@ export function SettingsView({
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Tool Timeline Style</span>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Tool Timeline Style</span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       {(
                         [
@@ -855,7 +931,7 @@ export function SettingsView({
                                 ? '1.5px solid var(--accent-brand)'
                                 : '1px solid var(--border-default)',
                               background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
-                              fontSize: 12,
+                              fontSize: 'calc(12px * var(--text-scale, 1))',
                               fontWeight: 500,
                             }}
                           >
@@ -867,7 +943,7 @@ export function SettingsView({
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <span style={{ fontSize: 12.5, fontWeight: 500 }}>Thinking Block Default</span>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Thinking Block Default</span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       {(
                         [
@@ -891,7 +967,7 @@ export function SettingsView({
                                 ? '1.5px solid var(--accent-brand)'
                                 : '1px solid var(--border-default)',
                               background: active ? 'var(--accent-brand-soft)' : 'var(--bg-elevated)',
-                              fontSize: 12,
+                              fontSize: 'calc(12px * var(--text-scale, 1))',
                               fontWeight: 500,
                             }}
                           >
@@ -903,7 +979,7 @@ export function SettingsView({
                   </div>
                 </div>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={Boolean(draft.reduceMotion)}
@@ -919,6 +995,7 @@ export function SettingsView({
                 draft={draft}
                 setDraft={setDraft}
                 models={models}
+                providerAccountTier={providerAccountTier}
                 providerStatuses={providerStatuses}
                 modelCatalogError={modelCatalogError}
                 loadingModels={loadingModels}
@@ -938,9 +1015,9 @@ export function SettingsView({
 
             {tab === 'environments' && (
               <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Workspace Environments</h2>
+                <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>Workspace Environments</h2>
                 {projects.length === 0 ? (
-                  <p style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  <p style={{ fontSize: 'calc(13px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                     Open a project folder first to configure its local environment variables.
                   </p>
                 ) : (
@@ -963,7 +1040,7 @@ export function SettingsView({
                       ))}
                     </select>
 
-                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                       <span style={{ fontWeight: 500 }}>Workspace Setup Command</span>
                       <textarea
                         rows={3}
@@ -976,12 +1053,12 @@ export function SettingsView({
                           borderRadius: 8,
                           border: '1px solid var(--border-default)',
                           background: 'var(--bg-elevated)',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                         }}
                       />
                     </label>
 
-                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                       <span style={{ fontWeight: 500 }}>Environment Variables (JSON)</span>
                       <textarea
                         rows={3}
@@ -993,7 +1070,7 @@ export function SettingsView({
                           borderRadius: 8,
                           border: '1px solid var(--border-default)',
                           background: 'var(--bg-elevated)',
-                          fontSize: 12,
+                          fontSize: 'calc(12px * var(--text-scale, 1))',
                         }}
                       />
                     </label>
@@ -1010,7 +1087,7 @@ export function SettingsView({
                         border: 'none',
                         background: 'var(--accent-primary)',
                         color: 'var(--accent-primary-fg)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                         fontWeight: 500,
                       }}
                     >
@@ -1023,8 +1100,8 @@ export function SettingsView({
 
             {tab === 'voice' && (
               <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Voice & Notifications</h2>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>Voice & Notifications</h2>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(13px * var(--text-scale, 1))' }}>
                   <input
                     type="checkbox"
                     checked={draft.notifyOnComplete}
@@ -1034,7 +1111,7 @@ export function SettingsView({
                 </label>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(13px * var(--text-scale, 1))' }}>
                     <input
                       type="checkbox"
                       checked={draft.soundOnComplete}
@@ -1055,7 +1132,7 @@ export function SettingsView({
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                     }}
                   >
                     <Volume2 size={12} aria-hidden="true" />
@@ -1063,7 +1140,7 @@ export function SettingsView({
                   </button>
                 </div>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                   <span style={{ fontWeight: 500 }}>Local Whisper / STT Endpoint URL</span>
                   <input
                     type="url"
@@ -1080,7 +1157,7 @@ export function SettingsView({
                   />
                 </label>
 
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                   <span style={{ fontWeight: 500 }}>STT Model Name</span>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input
@@ -1112,7 +1189,7 @@ export function SettingsView({
                         border: 'none',
                         background: 'var(--accent-primary)',
                         color: 'var(--accent-primary-fg)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                         fontWeight: 500,
                       }}
                     >
@@ -1125,7 +1202,7 @@ export function SettingsView({
 
             {tab === 'shortcuts' && (
               <>
-                <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Keyboard Shortcuts</h2>
+                <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>Keyboard Shortcuts</h2>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {KEYBOARD_SHORTCUTS.map((sc) => (
                     <div
@@ -1138,7 +1215,7 @@ export function SettingsView({
                         borderRadius: 8,
                         border: '1px solid var(--border-subtle)',
                         background: 'var(--bg-elevated)',
-                        fontSize: 12.5,
+                        fontSize: 'calc(12.5px * var(--text-scale, 1))',
                       }}
                     >
                       <span>{sc.action}</span>
@@ -1149,7 +1226,7 @@ export function SettingsView({
                           borderRadius: 6,
                           border: '1px solid var(--border-default)',
                           background: 'var(--bg-surface)',
-                          fontSize: 11,
+                          fontSize: 'calc(11px * var(--text-scale, 1))',
                         }}
                       >
                         {sc.keys}

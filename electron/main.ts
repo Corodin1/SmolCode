@@ -41,8 +41,8 @@ function createWindow(): void {
   nativeTheme.themeSource = themePref;
   const windowMat = resolveWindowMaterial(
     themePref,
-    settings?.themePreset ?? 'obsidian',
-    settings?.glassIntensity ?? 'subtle',
+    settings?.themePreset ?? 'blackHole',
+    settings?.glassIntensity ?? 'off',
     nativeTheme.shouldUseDarkColors,
     activeCustomTheme,
   );

@@ -4,12 +4,14 @@ import {
   THEME_PRESETS,
   deriveCustomThemeVariables,
   resolveActiveCustomTheme,
+  resolveTextScaleFactor,
 } from '../shared/theme-presets';
 import type {
   AppSettings,
   AutomationRule,
   CenterView,
   CloudProvider,
+  ComposerChip,
   InferenceProvider,
   McpServerConfig,
   OllamaModelInfo,
@@ -22,9 +24,39 @@ import type {
 } from '../shared/types';
 import { DEFAULT_APP_SETTINGS } from './defaults';
 
+export const DRAFT_THREAD_ID = '__draft__';
+
+export function isDraftThreadId(threadId?: string | null): boolean {
+  return !threadId || threadId === DRAFT_THREAD_ID;
+}
+
+interface DraftThreadState {
+  projectId: string | null;
+  interactionMode: ThreadRecord['interactionMode'];
+  mainModel?: string;
+  fastModel?: string;
+  effort?: ThreadRecord['effort'];
+  thinkingEnabled?: boolean;
+  approvalPolicy?: ThreadRecord['approvalPolicy'];
+  draftText: string;
+  draftChips: ComposerChip[];
+  createdAt: number;
+}
+
+function createInitialDraftThread(projectId: string | null = null): DraftThreadState {
+  return {
+    projectId,
+    interactionMode: 'build',
+    draftText: '',
+    draftChips: [],
+    createdAt: Date.now(),
+  };
+}
+
 export function useWorkspaceStore() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [models, setModels] = useState<OllamaModelInfo[]>([]);
+  const [providerAccountTier, setProviderAccountTier] = useState<'free' | 'paid' | null>(null);
   const [providerStatuses, setProviderStatuses] = useState<ProviderKeyStatus[]>([]);
   const [modelCatalogError, setModelCatalogError] = useState<string | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -36,6 +68,9 @@ export function useWorkspaceStore() {
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [threads, setThreads] = useState<ThreadRecord[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [draftThread, setDraftThread] = useState<DraftThreadState>(() =>
+    createInitialDraftThread(null),
+  );
   const [skills, setSkills] = useState<SkillEntry[]>([]);
   const [automations, setAutomations] = useState<AutomationRule[]>([]);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[]>([]);
@@ -78,10 +113,41 @@ export function useWorkspaceStore() {
     setToast(null);
   }, []);
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
-  const activeProject = activeThread
-    ? projects.find((p) => p.id === activeThread.projectId) ?? null
-    : projects[0] ?? null;
+  const persistedActiveThread = threads.find((t) => t.id === activeThreadId) ?? null;
+  const effectiveDraftProjectId =
+    draftThread.projectId && projects.some((p) => p.id === draftThread.projectId)
+      ? draftThread.projectId
+      : projects[0]?.id ?? null;
+  const activeProject = persistedActiveThread
+    ? projects.find((p) => p.id === persistedActiveThread.projectId) ?? null
+    : projects.find((p) => p.id === effectiveDraftProjectId) ?? null;
+  const activeProviderDefaultModel =
+    settings.defaultModelByProvider?.[settings.inferenceProvider ?? 'local'] ||
+    settings.defaultMainModel;
+  const activeThread: ThreadRecord | null = persistedActiveThread
+    ? persistedActiveThread
+    : activeProject
+      ? {
+          id: DRAFT_THREAD_ID,
+          projectId: activeProject.id,
+          title: 'New thread',
+          interactionMode: draftThread.interactionMode,
+          mainModel: draftThread.mainModel ?? activeProviderDefaultModel,
+          fastModel: draftThread.fastModel ?? settings.defaultFastModel,
+          effort: draftThread.effort ?? settings.defaultEffort,
+          thinkingEnabled: draftThread.thinkingEnabled,
+          approvalPolicy: draftThread.approvalPolicy ?? settings.defaultApprovalPolicy,
+          draftText: draftThread.draftText,
+          draftChips: draftThread.draftChips,
+          queuedPrompts: [],
+          status: 'idle',
+          unread: false,
+          pinned: false,
+          archived: false,
+          createdAt: draftThread.createdAt,
+          updatedAt: draftThread.createdAt,
+        }
+      : null;
 
   const activeCustomTheme = resolveActiveCustomTheme(
     settings.activeCustomThemeId,
@@ -102,11 +168,11 @@ export function useWorkspaceStore() {
       ? presetMeta.id
       : resolvedTheme === 'light'
         ? 'alabaster'
-        : 'obsidian';
+        : 'blackHole';
 
   useEffect(() => {
     const el = document.documentElement;
-    const glassMode = settings.glassIntensity ?? 'subtle';
+    const glassMode = settings.glassIntensity ?? 'off';
     const acrylicActive =
       glassMode !== 'off' && (Boolean(activeCustomTheme) || resolvedPreset !== 'high-contrast');
     el.setAttribute('data-theme', resolvedTheme);
@@ -125,7 +191,8 @@ export function useWorkspaceStore() {
     }
     el.setAttribute('data-accent', settings.accentColor ?? 'blue');
     el.setAttribute('data-density', settings.uiDensity ?? 'comfortable');
-    el.setAttribute('data-font-size', settings.fontSize ?? 'md');
+    el.setAttribute('data-font-size', String(settings.fontSize ?? 'md'));
+    el.style.setProperty('--text-scale', String(resolveTextScaleFactor(settings.fontSize)));
     el.setAttribute('data-glass', glassMode);
     el.setAttribute('data-acrylic', String(acrylicActive));
     el.setAttribute('data-reduce-motion', String(Boolean(settings.reduceMotion)));
@@ -159,6 +226,7 @@ export function useWorkspaceStore() {
       loadedSettings: AppSettings,
       catalog: OllamaModelInfo[],
       providerOverride?: InferenceProvider,
+      accountTier?: 'free' | 'paid' | null,
     ) => {
       const activeProvider = providerOverride ?? loadedSettings.inferenceProvider ?? 'local';
       setModels(catalog);
@@ -166,10 +234,21 @@ export function useWorkspaceStore() {
         const providerDefault =
           loadedSettings.defaultModelByProvider?.[activeProvider] ??
           (activeProvider === 'local' ? loadedSettings.defaultMainModel : '');
-        const isCurrentValid =
-          Boolean(providerDefault) && catalog.some((m) => m.name === providerDefault);
+        const existingMeta = providerDefault
+          ? catalog.find((m) => m.name === providerDefault)
+          : undefined;
+        const paidMismatch =
+          accountTier === 'free' &&
+          Boolean(existingMeta) &&
+          existingMeta?.isFree === false &&
+          catalog.some((m) => m.isFree);
+        const isCurrentValid = Boolean(existingMeta) && !paidMismatch;
         if (!isCurrentValid) {
-          const first = catalog[0].name;
+          const preferred =
+            accountTier === 'free'
+              ? (catalog.find((m) => m.isFree) ?? catalog[0])
+              : catalog[0];
+          const first = preferred.name;
           const nextMap = {
             ...(loadedSettings.defaultModelByProvider ?? {}),
             [activeProvider]: first,
@@ -197,15 +276,19 @@ export function useWorkspaceStore() {
       try {
         if (window.smolcode.fetchProviderModels) {
           const res = await window.smolcode.fetchProviderModels(activeProvider);
+          const tier = res.accountTier ?? null;
+          setProviderAccountTier(tier);
           setModelCatalogError(res.error ?? null);
-          hydrateModels(loadedSettings, res.models, activeProvider);
+          hydrateModels(loadedSettings, res.models, activeProvider, tier);
           return res.models;
         }
         const catalog = await window.smolcode.listOllamaModels();
+        setProviderAccountTier(null);
         setModelCatalogError(null);
-        hydrateModels(loadedSettings, catalog, activeProvider);
+        hydrateModels(loadedSettings, catalog, activeProvider, null);
         return catalog;
       } catch (err) {
+        setProviderAccountTier(null);
         setModelCatalogError(err instanceof Error ? err.message : String(err));
         setModels([]);
         return [];
@@ -226,10 +309,16 @@ export function useWorkspaceStore() {
     setSettings(loadedSettings);
     setProjects(loadedProjects);
     setThreads(loadedThreads);
-    setActiveThreadId((prev) => {
-      if (prev && loadedThreads.some((t) => t.id === prev)) return prev;
-      return loadedThreads.find((t) => !t.archived)?.id ?? loadedThreads[0]?.id ?? null;
-    });
+    setActiveThreadId((prev) =>
+      prev && loadedThreads.some((t) => t.id === prev) ? prev : null,
+    );
+    setDraftThread((prev) => ({
+      ...prev,
+      projectId:
+        prev.projectId && loadedProjects.some((p) => p.id === prev.projectId)
+          ? prev.projectId
+          : loadedProjects[0]?.id ?? null,
+    }));
 
     void loadModelsForProvider(loadedSettings);
     void window.smolcode.getProviderStatuses?.().then(setProviderStatuses).catch(() => {});
@@ -252,10 +341,9 @@ export function useWorkspaceStore() {
       setSettings(loadedSettings);
       setProjects(loadedProjects);
       setThreads(loadedThreads);
-      setActiveThreadId((prev) => {
-        if (prev && loadedThreads.some((t) => t.id === prev)) return prev;
-        return loadedThreads.find((t) => !t.archived)?.id ?? loadedThreads[0]?.id ?? null;
-      });
+      // Startup always opens into a fresh draft new thread (persisted only on first message)
+      setActiveThreadId(null);
+      setDraftThread(createInitialDraftThread(loadedProjects[0]?.id ?? null));
       void loadModelsForProvider(loadedSettings);
       void window.smolcode
         .getProviderStatuses?.()
@@ -281,12 +369,9 @@ export function useWorkspaceStore() {
   }, [loadModelsForProvider]);
 
   useEffect(() => {
-    if (!activeThreadId || !window.smolcode) return;
-    const pid = activeThread?.projectId;
-    if (pid) {
-      void window.smolcode.listSkills(pid).then(setSkills).catch(() => {});
-    }
-  }, [activeThread?.projectId, activeThreadId]);
+    if (!activeProject?.id || !window.smolcode) return;
+    void window.smolcode.listSkills(activeProject.id).then(setSkills).catch(() => {});
+  }, [activeProject?.id]);
 
   useEffect(() => {
     if (!window.smolcode) return;
@@ -332,6 +417,12 @@ export function useWorkspaceStore() {
               prev.map((t) => (t.id === activeThreadId ? updatedThread : t)),
             );
           }
+        } else if (!activeThreadId && providerDefault) {
+          setDraftThread((prev) =>
+            prev.mainModel && !catalog.some((m) => m.name === prev.mainModel)
+              ? { ...prev, mainModel: providerDefault }
+              : prev,
+          );
         }
       } else if (patch.ollamaBaseUrl !== undefined || patch.cloudBaseUrls !== undefined) {
         await loadModelsForProvider(next, nextProvider);
@@ -363,6 +454,12 @@ export function useWorkspaceStore() {
               prev.map((t) => (t.id === activeThreadId ? updatedThread : t)),
             );
           }
+        } else if (!activeThreadId && preferred) {
+          setDraftThread((prev) =>
+            prev.mainModel && !catalog.some((m) => m.name === prev.mainModel)
+              ? { ...prev, mainModel: preferred }
+              : prev,
+          );
         }
       }
       return status;
@@ -386,26 +483,58 @@ export function useWorkspaceStore() {
     [settings.inferenceProvider],
   );
 
+  const startNewThread = useCallback(
+    (
+      projectId?: string,
+      opts?: { interactionMode?: ThreadRecord['interactionMode'] },
+    ) => {
+      const targetProjectId = projectId ?? activeProject?.id ?? null;
+      setActiveThreadId(null);
+      setCenterView('thread');
+      setDraftThread((prev) => {
+        const isAlreadyEmptySameProject =
+          activeThreadId === null &&
+          prev.projectId === targetProjectId &&
+          !prev.draftText &&
+          prev.draftChips.length === 0 &&
+          (!opts?.interactionMode || opts.interactionMode === prev.interactionMode);
+        if (isAlreadyEmptySameProject) {
+          return prev;
+        }
+        return {
+          ...createInitialDraftThread(targetProjectId),
+          interactionMode: opts?.interactionMode ?? 'build',
+        };
+      });
+    },
+    [activeProject?.id, activeThreadId],
+  );
+
   const pickAndOpenProject = useCallback(async () => {
     const project = await window.smolcode.pickProjectFolder();
     if (!project) return null;
     setProjects((prev) =>
       prev.some((p) => p.id === project.id) ? prev : [...prev, project],
     );
-    const created = await window.smolcode.createThread({ projectId: project.id });
-    setThreads((prev) => [created, ...prev]);
-    setActiveThreadId(created.id);
-    setCenterView('thread');
+    startNewThread(project.id);
     return project;
-  }, []);
+  }, [startNewThread]);
 
   const removeProject = useCallback(async (projectId: string) => {
     await window.smolcode.removeProject(projectId);
-    setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    setProjects((prev) => {
+      const remaining = prev.filter((p) => p.id !== projectId);
+      setDraftThread((curr) =>
+        curr.projectId === projectId
+          ? createInitialDraftThread(remaining[0]?.id ?? null)
+          : curr,
+      );
+      return remaining;
+    });
     setThreads((prev) => {
       const next = prev.filter((t) => t.projectId !== projectId);
       setActiveThreadId((curr) =>
-        curr && next.some((t) => t.id === curr) ? curr : next[0]?.id ?? null,
+        curr && next.some((t) => t.id === curr) ? curr : null,
       );
       return next;
     });
@@ -428,10 +557,98 @@ export function useWorkspaceStore() {
     [],
   );
 
+  const materializeLockRef = useRef<Promise<ThreadRecord> | null>(null);
+
+  const materializeDraftThread = useCallback(async (): Promise<ThreadRecord | null> => {
+    if (persistedActiveThread) return persistedActiveThread;
+    if (materializeLockRef.current) return materializeLockRef.current;
+    const targetProjectId = effectiveDraftProjectId;
+    if (!targetProjectId || !window.smolcode) return null;
+
+    const task = (async () => {
+      const created = await window.smolcode.createThread({
+        projectId: targetProjectId,
+        interactionMode: draftThread.interactionMode,
+        mainModel: draftThread.mainModel ?? activeProviderDefaultModel,
+        fastModel: draftThread.fastModel ?? settings.defaultFastModel,
+        effort: draftThread.effort ?? settings.defaultEffort,
+        thinkingEnabled: draftThread.thinkingEnabled,
+        approvalPolicy: draftThread.approvalPolicy ?? settings.defaultApprovalPolicy,
+      });
+      setThreads((prev) =>
+        prev.some((t) => t.id === created.id) ? prev : [created, ...prev],
+      );
+      setActiveThreadId(created.id);
+      setDraftThread(createInitialDraftThread(targetProjectId));
+      setCenterView('thread');
+      return created;
+    })();
+
+    materializeLockRef.current = task;
+    try {
+      return await task;
+    } finally {
+      materializeLockRef.current = null;
+    }
+  }, [
+    activeProviderDefaultModel,
+    draftThread,
+    effectiveDraftProjectId,
+    persistedActiveThread,
+    settings.defaultApprovalPolicy,
+    settings.defaultEffort,
+    settings.defaultFastModel,
+  ]);
+
   const threadUpdateSeqRef = useRef<Map<string, number>>(new Map());
 
   const updateThread = useCallback(
     async (threadId: string, patch: Partial<ThreadRecord>) => {
+      if (isDraftThreadId(threadId)) {
+        let nextSnapshot: DraftThreadState = draftThread;
+        setDraftThread((prev) => {
+          nextSnapshot = {
+            ...prev,
+            ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+            ...(patch.interactionMode !== undefined
+              ? { interactionMode: patch.interactionMode }
+              : {}),
+            ...(patch.mainModel !== undefined ? { mainModel: patch.mainModel } : {}),
+            ...(patch.fastModel !== undefined ? { fastModel: patch.fastModel } : {}),
+            ...(patch.effort !== undefined ? { effort: patch.effort } : {}),
+            ...(patch.thinkingEnabled !== undefined
+              ? { thinkingEnabled: patch.thinkingEnabled }
+              : {}),
+            ...(patch.approvalPolicy !== undefined
+              ? { approvalPolicy: patch.approvalPolicy }
+              : {}),
+            ...(patch.draftText !== undefined ? { draftText: patch.draftText } : {}),
+            ...(patch.draftChips !== undefined ? { draftChips: patch.draftChips } : {}),
+          };
+          return nextSnapshot;
+        });
+        return {
+          id: DRAFT_THREAD_ID,
+          projectId: nextSnapshot.projectId ?? activeProject?.id ?? '',
+          title: 'New thread',
+          interactionMode: nextSnapshot.interactionMode,
+          mainModel: nextSnapshot.mainModel ?? activeProviderDefaultModel,
+          fastModel: nextSnapshot.fastModel ?? settings.defaultFastModel,
+          effort: nextSnapshot.effort ?? settings.defaultEffort,
+          thinkingEnabled: nextSnapshot.thinkingEnabled,
+          approvalPolicy: nextSnapshot.approvalPolicy ?? settings.defaultApprovalPolicy,
+          draftText: nextSnapshot.draftText,
+          draftChips: nextSnapshot.draftChips,
+          queuedPrompts: [],
+          status: 'idle',
+          unread: false,
+          pinned: false,
+          archived: false,
+          createdAt: nextSnapshot.createdAt,
+          updatedAt: Date.now(),
+        } satisfies ThreadRecord;
+      }
+
       const nextSeq = (threadUpdateSeqRef.current.get(threadId) ?? 0) + 1;
       threadUpdateSeqRef.current.set(threadId, nextSeq);
       setThreads((prev) =>
@@ -443,18 +660,20 @@ export function useWorkspaceStore() {
       }
       return updated;
     },
-    [],
+    [
+      activeProject?.id,
+      activeProviderDefaultModel,
+      draftThread,
+      settings.defaultApprovalPolicy,
+      settings.defaultEffort,
+      settings.defaultFastModel,
+    ],
   );
 
   const deleteThread = useCallback(async (threadId: string) => {
     await window.smolcode.deleteThread(threadId);
-    setThreads((prev) => {
-      const next = prev.filter((t) => t.id !== threadId);
-      setActiveThreadId((curr) =>
-        curr === threadId ? next.find((t) => !t.archived)?.id ?? null : curr,
-      );
-      return next;
-    });
+    setThreads((prev) => prev.filter((t) => t.id !== threadId));
+    setActiveThreadId((curr) => (curr === threadId ? null : curr));
   }, []);
 
   const selectThread = useCallback(async (threadId: string) => {
@@ -499,6 +718,7 @@ export function useWorkspaceStore() {
     resolvedTheme,
     resolvedPreset,
     models,
+    providerAccountTier,
     providerStatuses,
     modelCatalogError,
     loadingModels,
@@ -543,6 +763,8 @@ export function useWorkspaceStore() {
     updateSettings,
     pickAndOpenProject,
     removeProject,
+    startNewThread,
+    materializeDraftThread,
     createThread,
     updateThread,
     deleteThread,

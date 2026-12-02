@@ -84,8 +84,9 @@ export function ThreadView({
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const isPinnedRef = useRef(true);
-  const isAutoScrollingRef = useRef(false);
+  const autoScrollUntilRef = useRef(0);
   const rafScrollRef = useRef<number | null>(null);
+  const rafSettleRef = useRef<number | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const getItemKey = useCallback(
@@ -108,7 +109,8 @@ export function ThreadView({
       if (!scroller) return;
       const rowEl = scroller.querySelector<HTMLElement>(`[data-index="${index}"]`);
       if (!rowEl || !rowEl.isConnected) return;
-      const nextHeight = Math.round(rowEl.getBoundingClientRect().height || rowEl.offsetHeight);
+      virtualizer.measureElement(rowEl);
+      const nextHeight = Math.ceil(rowEl.getBoundingClientRect().height || rowEl.offsetHeight);
       if (nextHeight > 0) {
         virtualizer.resizeItem(index, nextHeight);
       }
@@ -123,9 +125,14 @@ export function ThreadView({
       if (rafScrollRef.current !== null) {
         cancelAnimationFrame(rafScrollRef.current);
       }
+      if (rafSettleRef.current !== null) {
+        cancelAnimationFrame(rafSettleRef.current);
+      }
+      autoScrollUntilRef.current = performance.now() + (smooth ? 480 : 120);
       rafScrollRef.current = requestAnimationFrame(() => {
         rafScrollRef.current = null;
-        isAutoScrollingRef.current = true;
+        if (!isPinnedRef.current) return;
+        autoScrollUntilRef.current = performance.now() + (smooth ? 480 : 120);
         if (turns.length > 0) {
           const lastIdx = turns.length - 1;
           const vItems = virtualizer.getVirtualItems();
@@ -145,9 +152,16 @@ export function ThreadView({
         } else {
           el.scrollTop = el.scrollHeight;
         }
-        requestAnimationFrame(() => {
-          isAutoScrollingRef.current = false;
-        });
+        if (!smooth) {
+          rafSettleRef.current = requestAnimationFrame(() => {
+            rafSettleRef.current = null;
+            if (!isPinnedRef.current) return;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            if (dist > 2) {
+              el.scrollTop = el.scrollHeight;
+            }
+          });
+        }
       });
     },
     [turns.length, virtualizer],
@@ -157,6 +171,9 @@ export function ThreadView({
     return () => {
       if (rafScrollRef.current !== null) {
         cancelAnimationFrame(rafScrollRef.current);
+      }
+      if (rafSettleRef.current !== null) {
+        cancelAnimationFrame(rafSettleRef.current);
       }
     };
   }, []);
@@ -235,12 +252,24 @@ export function ThreadView({
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
       isPinnedRef.current = false;
+      autoScrollUntilRef.current = 0;
+    }
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    // Clicking the vertical scrollbar track/thumb should release auto-scroll lock
+    if (e.clientX >= rect.left + el.clientWidth - 14) {
+      isPinnedRef.current = false;
+      autoScrollUntilRef.current = 0;
     }
   };
 
   const handleScroll = () => {
     const el = scrollRef.current;
-    if (!el || isAutoScrollingRef.current) return;
+    if (!el || performance.now() < autoScrollUntilRef.current) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distFromBottom <= 36) {
       isPinnedRef.current = true;
@@ -285,14 +314,17 @@ export function ThreadView({
       <div
         ref={scrollRef}
         onWheel={handleWheel}
+        onPointerDown={handlePointerDown}
         onTouchStart={() => {
           isPinnedRef.current = false;
+          autoScrollUntilRef.current = 0;
         }}
         onScroll={handleScroll}
         style={{
           flex: 1,
           overflowY: 'auto',
-          padding: '20px 24px calc(var(--composer-dock-height, 136px) + 24px)',
+          overflowAnchor: 'none',
+          padding: '20px 24px 0',
         }}
       >
         <div ref={contentRef} style={{ maxWidth: 'var(--chat-max-width, 860px)', margin: '0 auto' }}>
@@ -308,11 +340,13 @@ export function ThreadView({
               if (!turn) return null;
               const isLastAssistant =
                 vRow.index === turns.length - 1 && turn.role === 'assistant' && isBusy;
+              const isRecentTurn = vRow.index >= Math.max(0, turns.length - 2);
               return (
                 <div
                   key={turn.id}
                   data-index={vRow.index}
                   ref={virtualizer.measureElement}
+                  className={isRecentTurn ? 'ag-turn-enter' : undefined}
                   style={{
                     position: 'absolute',
                     top: 0,
@@ -355,6 +389,15 @@ export function ThreadView({
                 onDecision={onResolveApproval}
               />
             ))}
+
+          <div
+            className="thread-dock-spacer"
+            aria-hidden="true"
+            style={{
+              height: 'calc(var(--composer-dock-height, 136px) + 28px)',
+              flexShrink: 0,
+            }}
+          />
         </div>
       </div>
 

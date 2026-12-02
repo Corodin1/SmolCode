@@ -464,13 +464,13 @@ export function EffortSlider({
 
       {variant === 'inline' && (
         <div className="codex-effort-footer">
-          <span style={{ color: 'var(--text-secondary)', fontSize: 11.5, flex: 1 }}>
+          <span style={{ color: 'var(--text-secondary)', fontSize: 'calc(11.5px * var(--text-scale, 1))', flex: 1 }}>
             {previewTier.hint}
           </span>
           <span
             className="mono tabular-nums"
             style={{
-              fontSize: 10.5,
+              fontSize: 'calc(10.5px * var(--text-scale, 1))',
               color: previewTier.colorToken,
               flexShrink: 0,
             }}

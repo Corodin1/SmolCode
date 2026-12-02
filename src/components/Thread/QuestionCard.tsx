@@ -152,6 +152,7 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
   return (
     <div
       className="ag-question-card"
+      data-answered={answered ? 'true' : undefined}
       tabIndex={answered ? undefined : 0}
       onKeyDown={handleKeyDown}
     >
@@ -323,9 +324,9 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
                   height: 32,
                   padding: '0 10px',
                   borderRadius: 8,
-                  border: '1px solid var(--border-default)',
+                  border: '1px solid var(--border-subtle)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
               {!isMultiQuestion && !isMultiSelect && (
@@ -340,7 +341,7 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
                     border: 'none',
                     background: 'var(--accent-primary)',
                     color: 'var(--accent-primary-fg)',
-                    fontSize: 12.5,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                     fontWeight: 500,
                   }}
                 >
@@ -362,9 +363,9 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
                       height: 30,
                       padding: '0 10px',
                       borderRadius: 7,
-                      border: '1px solid var(--border-default)',
-                      background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      border: '1px solid var(--border-subtle)',
+                      background: 'var(--bg-elevated)',
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 5,
@@ -389,7 +390,7 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
                       border: 'none',
                       background: 'var(--accent-primary)',
                       color: 'var(--accent-primary-fg)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       fontWeight: 500,
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -412,7 +413,7 @@ export function QuestionCard({ prompt, onSubmitAnswer }: QuestionCardProps) {
                       border: 'none',
                       background: 'var(--accent-primary)',
                       color: 'var(--accent-primary-fg)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       fontWeight: 600,
                       display: 'inline-flex',
                       alignItems: 'center',

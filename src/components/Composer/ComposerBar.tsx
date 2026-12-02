@@ -45,6 +45,7 @@ interface ComposerBarProps {
   vram: VramStatus;
   latestTelemetry: TelemetrySnapshot | null;
   inferenceProvider?: InferenceProvider;
+  providerAccountTier?: 'free' | 'paid' | null;
   toolSystem?: ToolSystemMode;
   modelCatalogError?: string | null;
   showAdvancedDualModel: boolean;
@@ -79,6 +80,7 @@ export function ComposerBar({
   vram,
   latestTelemetry,
   inferenceProvider = 'local',
+  providerAccountTier,
   toolSystem = 'smolcode',
   modelCatalogError,
   showAdvancedDualModel,
@@ -281,6 +283,7 @@ export function ComposerBar({
               thread={thread}
               models={models}
               inferenceProvider={inferenceProvider}
+              providerAccountTier={providerAccountTier}
               toolSystem={toolSystem}
               modelCatalogError={modelCatalogError}
               showAdvancedDualModel={showAdvancedDualModel}
@@ -456,7 +459,7 @@ export function ComposerBar({
             data-active="true"
             onClick={onToggleFollowUpMode}
             title="Choose whether Enter queues next turn or steers active run"
-            style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+            style={{ height: 26, padding: '0 8px', fontSize: 'calc(11px * var(--text-scale, 1))' }}
           >
             {followUpMode === 'queue' ? 'Queue' : 'Steer'}
           </button>

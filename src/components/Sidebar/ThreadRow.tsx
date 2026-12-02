@@ -134,7 +134,7 @@ export function ThreadRow({
             borderRadius: 5,
             border: '1px solid var(--border-strong)',
             background: 'var(--bg-canvas)',
-            fontSize: 12.5,
+            fontSize: 'calc(12.5px * var(--text-scale, 1))',
           }}
         />
       ) : (
@@ -166,7 +166,7 @@ export function ThreadRow({
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
-              fontSize: 12.5,
+              fontSize: 'calc(12.5px * var(--text-scale, 1))',
               fontWeight: active ? 500 : 400,
             }}
             title={thread.title}
@@ -180,7 +180,7 @@ export function ThreadRow({
         <span
           className="mono tabular-nums thread-row-time"
           style={{
-            fontSize: 10.5,
+            fontSize: 'calc(10.5px * var(--text-scale, 1))',
             color: 'var(--text-muted)',
           }}
         >

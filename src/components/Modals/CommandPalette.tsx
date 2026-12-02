@@ -129,14 +129,14 @@ export function CommandPalette({
               border: 'none',
               background: 'transparent',
               outline: 'none',
-              fontSize: 13.5,
+              fontSize: 'calc(13.5px * var(--text-scale, 1))',
             }}
           />
         </div>
 
         <div style={{ maxHeight: 340, overflowY: 'auto', padding: 6 }}>
           {items.length === 0 ? (
-            <div style={{ padding: 16, textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
+            <div style={{ padding: 16, textAlign: 'center', fontSize: 'calc(12.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               No matching commands or threads
             </div>
           ) : (
@@ -159,7 +159,7 @@ export function CommandPalette({
                   border: 'none',
                   borderRadius: 8,
                   background: idx === selectedIdx ? 'var(--bg-surface-active)' : 'transparent',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   textAlign: 'left',
                   cursor: 'pointer',
                 }}
@@ -174,7 +174,7 @@ export function CommandPalette({
                 >
                   {item.label}
                 </span>
-                <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', flexShrink: 0 }}>
+                <span className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)', flexShrink: 0 }}>
                   {item.shortcut ?? item.group}
                 </span>
               </button>

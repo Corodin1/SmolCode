@@ -1,6 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import {
+  extractTargetFromPartialArgs,
+  formatToolActivityLabel,
+} from '../../src/utils/active-status';
 import type {
   AgentStreamEvent,
   ApprovalDecision,
@@ -107,6 +111,7 @@ import { runStageBVerification } from '../tools/verify-gate';
 import { runObscuraLookup } from '../tools/web-tools';
 import { LoopGuard, normalizeGuardPath, type LoopGuardResult } from './loop-guard';
 import { coalesceRangeBatch, TurnReadCache } from './read-cache';
+import { sanitizeThinkingTail, ThinkingLoopDetector } from './thinking-guard';
 import {
   extractFindingsFromToolResult,
   recordLedgerFinding,
@@ -800,7 +805,8 @@ export class AgentOrchestrator {
         modelInfo: mainModelInfo,
         toolsCapable,
       });
-      const loopGuard = new LoopGuard({ compactMode: smallLocalTier });
+      const isPlanMode = thread.interactionMode === 'plan';
+      const loopGuard = new LoopGuard({ compactMode: smallLocalTier, planMode: isPlanMode });
       const hasSwarmSkill =
         params.chips.some(
           (c) =>
@@ -808,13 +814,14 @@ export class AgentOrchestrator {
             (c.skillName ?? c.label).replace(/^\/+/, '').toLowerCase() === 'swarm',
         ) || /(?:^|\s)\/swarm\b/i.test(params.userPrompt);
       const enableSubagents =
-        hasSwarmSkill ||
-        (!smallLocalTier &&
-          (thread.effort === 'high' ||
-            thread.effort === 'xhigh' ||
-            /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
-              params.userPrompt,
-            )));
+        !isPlanMode &&
+        (hasSwarmSkill ||
+          (!smallLocalTier &&
+            (thread.effort === 'high' ||
+              thread.effort === 'xhigh' ||
+              /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
+                params.userPrompt,
+              ))));
       const webLookupEnabled = settings.webLookupEnabled !== false;
       const activePlanEntry =
         thread.interactionMode === 'build' ? this.findLatestApprovedPlan(thread.id) : null;
@@ -1220,8 +1227,8 @@ export class AgentOrchestrator {
         }
       }
 
-      // Stage 1.6: 1-hop dependency/caller neighborhood expansion (0 LLM tokens)
-      if (prefetchedChars < 4200 && prefetchedFiles.size > 0) {
+      // Stage 1.6: 1-hop dependency/caller neighborhood expansion (0 LLM tokens, Build Mode only)
+      if (!isPlanMode && prefetchedChars < 4200 && prefetchedFiles.size > 0) {
         const primaryFile = [...prefetchedFiles][0];
         const neighbors = getSymbolNeighborhood(index, primaryFile, undefined, this.indexer, 2);
         for (const nb of neighbors) {
@@ -1244,7 +1251,7 @@ export class AgentOrchestrator {
       const prefetchMs = Date.now() - tPrefetch;
 
       // ================================================================
-      // STAGE 2: Fast Scout Burst (distinct fast model or hybrid scout route)
+      // STAGE 2: Fast Scout Burst (distinct fast model or hybrid scout route, Build Mode only)
       // ================================================================
       const useDistinctFastModel =
         Boolean(resolvedFastModel) &&
@@ -1252,6 +1259,7 @@ export class AgentOrchestrator {
           scoutProvider !== activeProvider ||
           settings.vramScheduleMode === 'strict-role-split');
       if (
+        !isPlanMode &&
         profile.runFastScout &&
         useDistinctFastModel &&
         !hasImageGenSkill &&
@@ -1461,8 +1469,12 @@ export class AgentOrchestrator {
         if (draftPlanEntry) {
           const dp = draftPlanEntry.plan;
           activePlanNote = [
-            `Current Draft Plan "${dp.title}" (continue refining or finalize with propose_plan):`,
+            `Current Draft Plan "${dp.title}" (revise fundamentals or finalize with propose_plan):`,
             dp.summary ? `Summary: ${dp.summary}` : '',
+            dp.architecture ? `Architecture: ${dp.architecture}` : '',
+            dp.stack?.length ? `Stack: ${dp.stack.join(', ')}` : '',
+            dp.components?.length ? `Components: ${dp.components.join('; ')}` : '',
+            dp.designNotes?.length ? `Design Notes: ${dp.designNotes.join('; ')}` : '',
             ...dp.steps.map((s) => `- [${s.status}] ${s.id}: ${s.title}`),
           ]
             .filter(Boolean)
@@ -1493,6 +1505,7 @@ export class AgentOrchestrator {
       let lastVerifiedEpoch = -1;
       let consecutiveThinkExhaustions = 0;
       let planProposedInTurn = false;
+      let proposedPlanSummary: string | null = null;
       let questionAskedInTurn = false;
       let planEnforcementNudges = 0;
       let emptyResponseNudges = 0;
@@ -1514,6 +1527,17 @@ export class AgentOrchestrator {
       };
 
       const tThink = Date.now();
+      let lastTurnActivity = '';
+      const emitTurnActivity = (activity: string) => {
+        if (!activity || activity === lastTurnActivity) return;
+        lastTurnActivity = activity;
+        this.emit({
+          type: 'turn_activity',
+          threadId: thread.id,
+          turnId: assistantTurn.id,
+          activity,
+        });
+      };
 
       while (!ac.signal.aborted) {
         stepCount += 1;
@@ -1602,6 +1626,9 @@ export class AgentOrchestrator {
         const createTagFilter = () =>
           new StreamingCodeTagFilter(
             (proseDelta) => {
+              if (proseDelta.trim()) {
+                emitTurnActivity('Writing response...');
+              }
               this.emit({
                 type: 'content_delta',
                 threadId: thread.id,
@@ -1616,9 +1643,16 @@ export class AgentOrchestrator {
                   : info.kind === 'replace_range' && info.startLine !== undefined
                     ? `${info.filePath} L${info.startLine}-${info.endLine ?? info.startLine}`
                     : info.filePath || 'file';
+              const toolName = info.kind === 'file_write' ? 'create_file' : 'patch_file';
+              emitTurnActivity(
+                formatToolActivityLabel(toolName, {
+                  filePath: info.filePath || undefined,
+                  summary,
+                }),
+              );
               const entry: ToolCallLog = {
                 id: randomUUID(),
-                toolName: info.kind === 'file_write' ? 'create_file' : 'patch_file',
+                toolName,
                 summary,
                 argsPreview: `<${info.kind}>`,
                 status: 'running',
@@ -1636,12 +1670,20 @@ export class AgentOrchestrator {
           );
         const mainTagFilter = createTagFilter();
 
-        // Keep think flag consistent across all steps unless thinking exhausted twice.
+        // Keep think flag consistent across all steps unless thinking exhausted or looped.
         const effectiveThink = turnThinkOverride ?? mainOpts.think;
-        const stepSignal = isCloudProvider
+        emitTurnActivity(effectiveThink ? 'Thinking...' : 'Working...');
+        const baseStepSignal = isCloudProvider
           ? ac.signal
           : AbortSignal.any([ac.signal, AbortSignal.timeout(profile.stepTimeoutMs)]);
+        const stepLoopAc = new AbortController();
+        const stepSignal = AbortSignal.any([baseStepSignal, stepLoopAc.signal]);
+        const thinkingLoopDetector = new ThinkingLoopDetector();
+        let thinkingLoopTriggered: string | null = null;
         const emitRawContent = (delta: string) => {
+          if (delta.trim()) {
+            emitTurnActivity('Writing response...');
+          }
           this.emit({
             type: 'content_delta',
             threadId: thread.id,
@@ -1666,8 +1708,17 @@ export class AgentOrchestrator {
               messages: messagesToSend,
               signal: stepSignal,
               onThinkingDelta: (delta) => {
+                if (thinkingLoopTriggered) return;
                 stepThinking += delta;
                 fullThinking += delta;
+                const loopCheck = thinkingLoopDetector.push(delta);
+                if (loopCheck.loopDetected) {
+                  thinkingLoopTriggered = loopCheck.reason ?? 'Repetitive thinking loop detected';
+                  emitTurnActivity('Breaking thinking loop...');
+                  stepLoopAc.abort();
+                  return;
+                }
+                emitTurnActivity('Thinking...');
                 this.emit({
                   type: 'thinking_delta',
                   threadId: thread.id,
@@ -1676,11 +1727,20 @@ export class AgentOrchestrator {
                 });
               },
               onContentDelta: (delta) => {
-                if (toolSystem === 'codemode') {
+                if (toolSystem === 'codemode' || isPlanMode) {
                   emitRawContent(delta);
                 } else {
                   mainTagFilter.push(delta);
                 }
+              },
+              onToolCallProgress: ({ name, rawArgs }) => {
+                const extracted = extractTargetFromPartialArgs(rawArgs);
+                emitTurnActivity(
+                  formatToolActivityLabel(name, {
+                    filePath: extracted.filePath,
+                    summary: extracted.command ?? extracted.query,
+                  }),
+                );
               },
             },
             thread.effort,
@@ -1690,37 +1750,51 @@ export class AgentOrchestrator {
         try {
           resp = await invokeChatStream(packed.messages as OllamaChatMessage[]);
         } catch (streamErr) {
-          if (ac.signal.aborted || !isContextOverflowError(streamErr)) {
-            throw streamErr;
+          if (!ac.signal.aborted && thinkingLoopTriggered) {
+            resp = {
+              content: '',
+              thinking: sanitizeThinkingTail(stepThinking, 350),
+              toolCalls: [],
+              promptEvalCount: 0,
+              promptEvalDurationMs: 0,
+              evalCount: 0,
+              evalDurationMs: 0,
+              loadDurationMs: 0,
+              totalDurationMs: 0,
+            };
+          } else {
+            if (ac.signal.aborted || !isContextOverflowError(streamErr)) {
+              throw streamErr;
+            }
+            // Automatic local/cloud context-overflow recovery: drop prior turns & prefetch, compact harder, retry
+            activePriorMessages = activePriorMessages.slice(-1);
+            activePrefetchedContext = '';
+            const tighterBudget = Math.max(3072, Math.floor(currentNumCtx * 0.68));
+            const emergencyPacked = packThreeZoneContext({
+              immutableSystemPrompt: zoneA.systemPrompt,
+              prefixHash: zoneA.prefixHash,
+              prefixTokens: zoneA.prefixTokens,
+              toolDefs: threadTools,
+              reserveOutputTokens: 1536,
+              priorMessages: activePriorMessages,
+              userPrompt: formattedUserPrompt,
+              prefetchedContext: '',
+              images: mainModelInfo?.capabilities.vision ? images : undefined,
+              ledger,
+              steps,
+              numCtx: tighterBudget,
+              steeringNotes,
+              actionNudge: currentActionNudge,
+            });
+            packed = emergencyPacked;
+            stepThinking = '';
+            resp = await invokeChatStream(emergencyPacked.messages as OllamaChatMessage[], {
+              ...mainOpts.options,
+              num_predict: Math.min(mainOpts.options.num_predict ?? 2048, 1536),
+            });
           }
-          // Automatic local/cloud context-overflow recovery: drop prior turns & prefetch, compact harder, retry
-          activePriorMessages = activePriorMessages.slice(-1);
-          activePrefetchedContext = '';
-          const tighterBudget = Math.max(3072, Math.floor(currentNumCtx * 0.68));
-          const emergencyPacked = packThreeZoneContext({
-            immutableSystemPrompt: zoneA.systemPrompt,
-            prefixHash: zoneA.prefixHash,
-            prefixTokens: zoneA.prefixTokens,
-            toolDefs: threadTools,
-            reserveOutputTokens: 1536,
-            priorMessages: activePriorMessages,
-            userPrompt: formattedUserPrompt,
-            prefetchedContext: '',
-            images: mainModelInfo?.capabilities.vision ? images : undefined,
-            ledger,
-            steps,
-            numCtx: tighterBudget,
-            steeringNotes,
-            actionNudge: currentActionNudge,
-          });
-          packed = emergencyPacked;
-          stepThinking = '';
-          resp = await invokeChatStream(emergencyPacked.messages as OllamaChatMessage[], {
-            ...mainOpts.options,
-            num_predict: Math.min(mainOpts.options.num_predict ?? 2048, 1536),
-          });
         }
-        if (toolSystem !== 'codemode') {
+        if (toolSystem !== 'codemode' && !isPlanMode) {
           mainTagFilter.flush();
         }
 
@@ -1751,15 +1825,16 @@ export class AgentOrchestrator {
             ? resp.toolCalls
             : extractFallbackToolCalls(resp.content, resp.thinking);
 
-        // Recovery guard: if a thinking model exhausted num_predict inside <think>
+        // Recovery guard: if a thinking model looped or exhausted num_predict inside <think>
         // before emitting content or tool calls, immediately nudge with think:false.
         if (
-          toolCalls.length === 0 &&
-          resp.content.trim().length === 0 &&
-          resp.thinking.trim().length > 0
+          Boolean(thinkingLoopTriggered) ||
+          (toolCalls.length === 0 &&
+            resp.content.trim().length === 0 &&
+            resp.thinking.trim().length > 0)
         ) {
           consecutiveThinkExhaustions += 1;
-          if ((smallLocalTier || consecutiveThinkExhaustions >= 2) && effectiveThink) {
+          if ((Boolean(thinkingLoopTriggered) || smallLocalTier || consecutiveThinkExhaustions >= 2) && effectiveThink) {
             turnThinkOverride = false;
           }
           const nudgeTagFilter = createTagFilter();
@@ -1769,6 +1844,14 @@ export class AgentOrchestrator {
                 ac.signal,
                 AbortSignal.timeout(Math.min(60_000, profile.stepTimeoutMs)),
               ]);
+          const cleanThinkHint = sanitizeThinkingTail(resp.thinking, 320);
+          const recoveryPrompt = isPlanMode
+            ? cleanThinkHint
+              ? `Stop internal reasoning and finalize now based on these key notes (${cleanThinkHint}). Call \`propose_plan\` outlining the project fundamentals (or \`request_user_input\` if an essential choice is unclear). Do NOT write files or emit code blocks.`
+              : `Stop internal reasoning and call \`propose_plan\` outlining the project fundamentals (or \`request_user_input\` if clarification is needed) right now. Do NOT write files or emit code blocks.`
+            : toolSystem === 'codemode'
+              ? `Based on your reasoning (${cleanThinkHint || 'notes'}), emit the exact \`execute_code\` tool call, \`finish_turn\`, or final answer now.`
+              : `Based on your reasoning (${cleanThinkHint || 'notes'}), emit the exact tool call, code block (<file_write>/<replace_symbol>/<replace_range>), or final answer now.`;
           const nudgeResp = await this.router.chatStream(
             activeProvider,
             {
@@ -1781,15 +1864,12 @@ export class AgentOrchestrator {
                 ...(packed.messages as OllamaChatMessage[]),
                 {
                   role: 'user',
-                  content:
-                    toolSystem === 'codemode'
-                      ? `Based on your reasoning (${resp.thinking.slice(-600)}), emit the exact \`execute_code\` tool call, \`finish_turn\`, or final answer now.`
-                      : `Based on your reasoning (${resp.thinking.slice(-600)}), emit the exact tool call, code block (<file_write>/<replace_symbol>/<replace_range>), or final answer now.`,
+                  content: recoveryPrompt,
                 },
               ],
               signal: nudgeSignal,
               onContentDelta: (delta) => {
-                if (toolSystem === 'codemode') {
+                if (toolSystem === 'codemode' || isPlanMode) {
                   emitRawContent(delta);
                 } else {
                   nudgeTagFilter.push(delta);
@@ -1798,7 +1878,7 @@ export class AgentOrchestrator {
             },
             thread.effort,
           );
-          if (toolSystem !== 'codemode') {
+          if (toolSystem !== 'codemode' && !isPlanMode) {
             nudgeTagFilter.flush();
           }
           totalPromptEvalTokens += nudgeResp.promptEvalCount;
@@ -1815,16 +1895,16 @@ export class AgentOrchestrator {
             nudgeResp.toolCalls.length > 0
               ? nudgeResp.toolCalls
               : extractFallbackToolCalls(nudgeResp.content, nudgeResp.thinking);
-          if (toolCalls.length === 0) {
+          if (toolCalls.length === 0 && !isPlanMode) {
             finalAnswer = nudgeResp.content.trim();
           }
         } else {
           consecutiveThinkExhaustions = 0;
         }
 
-        // Extract raw code-paste blocks (<file_write>, <replace_symbol>, <replace_range>) in smolcode mode only
+        // Extract raw code-paste blocks (<file_write>, <replace_symbol>, <replace_range>) in Build smolcode mode only
         const pasteExtraction =
-          toolSystem === 'codemode'
+          toolSystem === 'codemode' || isPlanMode
             ? { blocks: [] as ParsedCodePasteBlock[], cleanedContent: effectiveContent.trim() }
             : extractCodePasteBlocks(effectiveContent, effectiveThinking);
         const cleanedAssistantContent = pasteExtraction.cleanedContent;
@@ -1861,7 +1941,7 @@ export class AgentOrchestrator {
           // Enforce Plan Mode interactive card (propose_plan / request_user_input) before exiting
           if (thread.interactionMode === 'plan' && !planProposedInTurn && !questionAskedInTurn) {
             const proseText = cleanedAssistantContent.trim();
-            if (planEnforcementNudges < 1 && proseText.length > 0) {
+            if (planEnforcementNudges < 1 && proseText.length > 0 && stepCount < 5) {
               planEnforcementNudges += 1;
               steps.push({
                 id: randomUUID(),
@@ -1870,7 +1950,7 @@ export class AgentOrchestrator {
                 ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
                 followUpUserPrompt: looksLikeProseQuestions(proseText)
                   ? 'PLAN MODE REQUIREMENT: Do not ask clarifying questions in plain prose. Call `request_user_input` now with clickable options so the user can answer interactively.'
-                  : 'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, steps })` right now with your finalized steps so the user gets the interactive "Implement plan" approval button.',
+                  : 'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, architecture, components, stack, designNotes, steps })` right now with the project fundamentals so the user gets the interactive "Implement plan" approval button.',
                 toolCalls: [],
               });
               finalAnswer = '';
@@ -1897,14 +1977,16 @@ export class AgentOrchestrator {
                 plan: autoPlan,
               });
               planProposedInTurn = true;
+              proposedPlanSummary = `Proposed plan "${autoPlan.title}". Review and click "Implement plan" when ready.`;
             }
           }
 
           // Guard against deferred-action prose ("Let me inspect X...") with 0 tool calls on small models
           if (
             !finalAnswer &&
+            !planProposedInTurn &&
             looksLikeDeferredActionProse(cleanedAssistantContent) &&
-            intentRecoveryNudges < 2
+            intentRecoveryNudges < (isPlanMode ? 1 : 2)
           ) {
             intentRecoveryNudges += 1;
             steps.push({
@@ -1914,7 +1996,7 @@ export class AgentOrchestrator {
               ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
               followUpUserPrompt:
                 thread.interactionMode === 'plan'
-                  ? 'You described your next step in prose without calling a tool. Emit the actual tool call now (read_range, repo_search, request_user_input, or propose_plan).'
+                  ? 'Do not narrate next steps in prose. Outline the project fundamentals now with `propose_plan` (or call `read_range`/`request_user_input`).'
                   : 'You described your next step in prose without calling a tool. Emit the actual tool call now (e.g. read_range, patch_file, create_file, run_command, or finish_turn).',
               toolCalls: [],
             });
@@ -1923,23 +2005,28 @@ export class AgentOrchestrator {
           }
 
           // Guard against premature empty exit after tool steps without a response
-          if (!finalAnswer && !cleanedAssistantContent.trim() && emptyResponseNudges < 1) {
+          if (!finalAnswer && !planProposedInTurn && !cleanedAssistantContent.trim() && emptyResponseNudges < 1) {
             emptyResponseNudges += 1;
             steps.push({
               id: randomUUID(),
-              assistantContent: effectiveThinking.trim().slice(-600),
+              assistantContent: sanitizeThinkingTail(effectiveThinking, 350),
               assistantThinking: stepThinking,
               ...(effectiveReasoningContent !== undefined ? { reasoningContent: effectiveReasoningContent } : {}),
               followUpUserPrompt:
                 thread.interactionMode === 'plan'
-                  ? 'You paused without calling `propose_plan`, `request_user_input`, or emitting a reply. Please invoke the next tool or present the plan now.'
+                  ? 'You paused without calling `propose_plan` or `request_user_input`. Outline the project fundamentals and call `propose_plan` now.'
                   : 'You paused without emitting tool calls or a summary. Continue executing any needed file edits/checks, or explain your findings and call `finish_turn`.',
               toolCalls: [],
             });
             continue;
           }
 
-          if (!finalAnswer) finalAnswer = cleanedAssistantContent.trim();
+          if (!finalAnswer) {
+            finalAnswer =
+              cleanedAssistantContent.trim() ||
+              proposedPlanSummary ||
+              '';
+          }
           // Run Stage B verification automatically if files were modified since last verify
           const currentEpoch = loopGuard.getMutationEpoch();
           if (
@@ -2455,6 +2542,50 @@ export class AgentOrchestrator {
             continue;
           }
 
+          const PRE_ACCEPTANCE_BLOCKED_TOOLS = new Set([
+            'patch_file',
+            'patch_hashline',
+            'create_file',
+            'delete_file',
+            'move_file',
+            'copy_file',
+            'run_command',
+            'save_skill',
+            'generate_image',
+            'spawn_subagent',
+            'swarm_init',
+            'swarm_spawn_worker',
+            'swarm_post_message',
+            'swarm_wait',
+            'swarm_kill_worker',
+            'execute_code',
+          ]);
+
+          if (
+            planProposedInTurn &&
+            (PRE_ACCEPTANCE_BLOCKED_TOOLS.has(tc.name) || tc.name.startsWith('__code_paste_'))
+          ) {
+            const blockedMsg =
+              'Plan proposed — waiting for user acceptance before preparing or modifying files.';
+            logEntry.status = 'denied';
+            logEntry.durationMs = Date.now() - tTool;
+            logEntry.resultPreview = blockedMsg;
+            this.emit({
+              type: 'tool_update',
+              threadId: thread.id,
+              turnId: assistantTurn.id,
+              tool: { ...logEntry },
+            });
+            stepItem.toolCalls.push({
+              ...(tc.id ? { callId: tc.id } : {}),
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
+              name: tc.name,
+              arguments: tc.arguments,
+              result: blockedMsg,
+            });
+            continue;
+          }
+
           try {
             const execResult = await this.executeTool({
               thread,
@@ -2515,6 +2646,8 @@ export class AgentOrchestrator {
 
             if (tc.name === 'propose_plan' && !execResult.isError) {
               planProposedInTurn = true;
+              const planTitle = String(tc.arguments.title ?? 'Project Plan').trim();
+              proposedPlanSummary = `Proposed plan "${planTitle}". Review the outline and click "Implement plan" when ready.`;
             }
             if (tc.name === 'request_user_input') {
               questionAskedInTurn = true;
@@ -2598,7 +2731,50 @@ export class AgentOrchestrator {
           intentRecoveryNudges = 0;
         }
 
+        if (planProposedInTurn) {
+          finalAnswer =
+            finishRequested?.summary ||
+            cleanedAssistantContent.trim() ||
+            proposedPlanSummary ||
+            'Plan proposed for review. Click "Implement plan" when ready.';
+          break;
+        }
+
         if (finalAnswer) break;
+
+        if (isPlanMode && stepCount >= 6 && !questionAskedInTurn) {
+          const fallbackPlanText = cleanedAssistantContent.trim() || finishRequested?.summary || '';
+          const parsedCapPlan = parseStructuredPlanFromProse(fallbackPlanText);
+          if (parsedCapPlan && !looksLikeProseQuestions(fallbackPlanText)) {
+            const autoPlan: StructuredPlan = {
+              id: randomUUID(),
+              title: parsedCapPlan.title,
+              summary: parsedCapPlan.summary,
+              steps: parsedCapPlan.steps.map((title, idx) => ({
+                id: `step-${idx + 1}`,
+                title,
+                status: 'pending',
+              })),
+              approved: false,
+            };
+            this.store.updateTurn(assistantTurn.id, { plan: autoPlan });
+            this.emit({
+              type: 'plan_proposed',
+              threadId: thread.id,
+              turnId: assistantTurn.id,
+              plan: autoPlan,
+            });
+            finalAnswer =
+              fallbackPlanText ||
+              `Proposed plan "${autoPlan.title}". Review and click "Implement plan" when ready.`;
+          } else {
+            finalAnswer =
+              fallbackPlanText ||
+              sanitizeThinkingTail(fullThinking, 500) ||
+              'Plan Mode stopped after reaching the inspection limit. Share any extra constraints or ask me to propose the plan.';
+          }
+          break;
+        }
 
         if (finishRequested && !stepHadError) {
           if (
@@ -2612,7 +2788,7 @@ export class AgentOrchestrator {
             if (planEnforcementNudges < 1) {
               planEnforcementNudges += 1;
               stepItem.followUpUserPrompt =
-                'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, steps })` (or `request_user_input` if clarifying) before `finish_turn` so the user gets the interactive Approve button.';
+                'PLAN MODE REQUIREMENT: Call `propose_plan({ title, summary, architecture, components, stack, designNotes, steps })` (or `request_user_input` if clarifying) before `finish_turn` so the user gets the interactive Approve button.';
               continue;
             }
             const parsedFinishPlan = parseStructuredPlanFromProse(combinedText);
@@ -2689,9 +2865,7 @@ export class AgentOrchestrator {
             .reverse()
             .find((s) => s.assistantContent.trim().length > 0)
             ?.assistantContent.trim();
-          const thinkTail = fullThinking.trim()
-            ? fullThinking.trim().slice(-900)
-            : '';
+          const thinkTail = sanitizeThinkingTail(fullThinking, 900);
           finalAnswer =
             lastProseStep ||
             thinkTail ||
@@ -3127,6 +3301,7 @@ export class AgentOrchestrator {
       const result = await runCodemodeScript({
         code,
         signal: params.signal,
+        readOnly: thread.interactionMode === 'plan',
         dispatchTool: async (rawInnerName, rawInnerArgs) => {
           const innerName = rawInnerName.trim();
           const innerArgs = normalizeToolArguments(innerName, rawInnerArgs);
@@ -3218,10 +3393,26 @@ export class AgentOrchestrator {
 
     if (toolName === 'propose_plan') {
       const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+      const toStringList = (val: unknown): string[] | undefined => {
+        if (!Array.isArray(val)) return undefined;
+        const list = val.map((item) => String(item ?? '').trim()).filter(Boolean);
+        return list.length > 0 ? list : undefined;
+      };
+      const architecture =
+        typeof args.architecture === 'string' && args.architecture.trim()
+          ? args.architecture.trim()
+          : undefined;
+      const components = toStringList(args.components);
+      const stack = toStringList(args.stack);
+      const designNotes = toStringList(args.designNotes);
       const plan: StructuredPlan = {
         id: randomUUID(),
         title: String(args.title ?? 'Implementation Plan'),
         summary: String(args.summary ?? ''),
+        ...(architecture ? { architecture } : {}),
+        ...(components ? { components } : {}),
+        ...(stack ? { stack } : {}),
+        ...(designNotes ? { designNotes } : {}),
         steps: rawSteps.map((st, idx) => ({
           id: `step-${idx + 1}`,
           title: typeof st === 'string' ? st : String((st as { title?: string })?.title ?? ''),
@@ -3237,7 +3428,7 @@ export class AgentOrchestrator {
         plan,
       });
       return {
-        output: `Plan "${plan.title}" (${plan.steps.length} steps) published to the user for review. Summarize briefly and call finish_turn.`,
+        output: `Plan "${plan.title}" (${plan.steps.length} steps) published to the user for review.`,
       };
     }
 
@@ -3660,6 +3851,24 @@ export class AgentOrchestrator {
             ? `0 errors (${diag.durationMs}ms)`
             : formatDiagnosticIssues(diag.issues),
         isReadOnlySlice: true,
+      };
+    }
+
+    if (
+      thread.interactionMode === 'plan' &&
+      (toolName === 'spawn_subagent' ||
+        toolName === 'swarm_init' ||
+        toolName === 'swarm_spawn_worker' ||
+        toolName === 'swarm_post_message' ||
+        toolName === 'swarm_wait' ||
+        toolName === 'swarm_status' ||
+        toolName === 'swarm_kill_worker')
+    ) {
+      return {
+        output:
+          'Plan Mode is active (read-only). Subagents and Swarm workers are disabled until you accept the plan.',
+        denied: true,
+        isError: true,
       };
     }
 
@@ -4188,14 +4397,11 @@ export class AgentOrchestrator {
     if (toolName === 'run_command') {
       const command = String(args.command ?? '');
       if (thread.interactionMode === 'plan') {
-        const gatePlan = commandNeedsApproval(command, 'read-only', new Set());
-        if (gatePlan === 'deny') {
-          return {
-            output: `Plan Mode allows read-only commands only. Blocked: ${command}`,
-            denied: true,
-            isError: true,
-          };
-        }
+        return {
+          output: `Plan Mode is active (read-only). Shell commands and preparation scripts are blocked until you accept the plan. Blocked: ${command}`,
+          denied: true,
+          isError: true,
+        };
       }
       let sessionSet = this.sessionApprovedCmds.get(thread.id);
       if (!sessionSet) {

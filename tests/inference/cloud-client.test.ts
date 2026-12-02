@@ -849,4 +849,135 @@ describe('CloudClient, SecretsManager & InferenceRouter', () => {
       for (const s of openSockets) s.end();
     }
   });
+
+  it('lists all OpenRouter models without 150-cap truncation, tags free models, detects accountTier via /key, and streams tool progress', async () => {
+    const mockModels: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 180; i += 1) {
+      mockModels.push({
+        id: `vendor-${String(i).padStart(3, '0')}/chat-${i}`,
+        context_length: 128_000,
+        pricing: { prompt: '0.000001', completion: '0.000002' },
+        supported_parameters: ['tools'],
+      });
+    }
+    mockModels.push(
+      {
+        id: 'nvidia/nemotron-3-super-120b-a12b:free',
+        context_length: 131_072,
+        pricing: { prompt: '0', completion: '0' },
+        supported_parameters: ['tools', 'reasoning'],
+      },
+      {
+        id: 'nvidia/llama-3.1-nemotron-70b-instruct',
+        context_length: 131_072,
+        pricing: { prompt: '0.0000005', completion: '0.0000008' },
+        supported_parameters: ['tools'],
+      },
+      {
+        id: 'openrouter/free',
+        context_length: 128_000,
+        pricing: { prompt: '0', completion: '0' },
+      },
+    );
+
+    let freeTierFlag = true;
+    let limitRemaining: number | null = null;
+    const orBase = await startMockServer((url) => {
+      if (url === '/models') {
+        return {
+          status: 200,
+          body: JSON.stringify({ data: mockModels }),
+        };
+      }
+      if (url === '/key') {
+        return {
+          status: 200,
+          body: JSON.stringify({
+            data: {
+              is_free_tier: freeTierFlag,
+              limit_remaining: limitRemaining,
+            },
+          }),
+        };
+      }
+      if (url === '/chat/completions') {
+        const sse = [
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_or_1', function: { name: 'patch_hashline', arguments: '{"filePath":"src/' } },
+                  ],
+                },
+              },
+            ],
+          })}`,
+          `data: ${JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  tool_calls: [{ index: 0, function: { arguments: 'App.tsx"}' } }],
+                },
+              },
+            ],
+          })}`,
+          'data: [DONE]',
+        ].join('\n\n');
+        return {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+          body: sse,
+        };
+      }
+      return { status: 404, body: '{}' };
+    });
+
+    const store = new SmolCodeStore(':memory:');
+    const secrets = new SecretsManager();
+    const router = new InferenceRouter(new OllamaClient('http://127.0.0.1:1'), store, secrets);
+    router.setProviderApiKey('openrouter', 'sk-or-test-key');
+    store.updateSettings({
+      inferenceProvider: 'openrouter',
+      cloudBaseUrls: { openrouter: orBase },
+    });
+
+    const freeCatalog = await router.listModels('openrouter');
+    expect(freeCatalog.models.length).toBe(183);
+    expect(freeCatalog.accountTier).toBe('free');
+    const nemotronFree = freeCatalog.models.find(
+      (m) => m.name === 'nvidia/nemotron-3-super-120b-a12b:free',
+    );
+    expect(nemotronFree).toBeDefined();
+    expect(nemotronFree?.isFree).toBe(true);
+    expect(nemotronFree?.capabilities.thinking).toBe(true);
+    expect(
+      freeCatalog.models.some((m) => m.name === 'nvidia/llama-3.1-nemotron-70b-instruct'),
+    ).toBe(true);
+
+    freeTierFlag = false;
+    limitRemaining = 25;
+    const paidCatalog = await router.listModels('openrouter');
+    expect(paidCatalog.accountTier).toBe('paid');
+
+    const client = new CloudClient();
+    const progressEvents: Array<{ name: string; rawArgs: string }> = [];
+    await client.chatStream(
+      'openrouter',
+      'sk-or-test-key',
+      {
+        model: 'nvidia/nemotron-3-super-120b-a12b:free',
+        messages: [{ role: 'user', content: 'edit App.tsx' }],
+        onToolCallProgress: (info) => progressEvents.push(info),
+      },
+      { baseUrl: orBase },
+    );
+    expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+    expect(progressEvents.at(-1)).toEqual({
+      name: 'patch_hashline',
+      rawArgs: '{"filePath":"src/App.tsx"}',
+    });
+
+    store.close();
+  });
 });

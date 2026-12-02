@@ -1,4 +1,5 @@
 import {
+  ChevronRight,
   Clock,
   Code2,
   FileCode2,
@@ -21,8 +22,11 @@ import type {
   TelemetrySnapshot,
   ThreadRecord,
   ToolSystemMode,
+  TurnRecord,
   VramStatus,
 } from '../../shared/types';
+import { deriveActiveStatusLabel } from '../../utils/active-status';
+import { formatElapsedDuration } from '../../utils/format-duration';
 import { FrostedSurface } from '../Common/FrostedSurface';
 import { ComposerBar } from './ComposerBar';
 import { BUILTIN_SLASH_COMMANDS, SlashMenu, type SlashItem } from './SlashMenu';
@@ -30,12 +34,15 @@ import { BUILTIN_SLASH_COMMANDS, SlashMenu, type SlashItem } from './SlashMenu';
 interface ComposerProps {
   dockRef?: React.RefObject<HTMLDivElement | null>;
   centered?: boolean;
+  dockSettling?: boolean;
   thread: ThreadRecord;
+  activeTurn?: TurnRecord | null;
   models: OllamaModelInfo[];
   skills: SkillEntry[];
   vram: VramStatus;
   latestTelemetry: TelemetrySnapshot | null;
   inferenceProvider?: InferenceProvider;
+  providerAccountTier?: 'free' | 'paid' | null;
   toolSystem?: ToolSystemMode;
   modelCatalogError?: string | null;
   showAdvancedDualModel: boolean;
@@ -105,12 +112,15 @@ function spliceOutTriggerToken(
 export function Composer({
   dockRef,
   centered = false,
+  dockSettling = false,
   thread,
+  activeTurn,
   models,
   skills,
   vram,
   latestTelemetry,
   inferenceProvider = 'local',
+  providerAccountTier,
   toolSystem = 'smolcode',
   modelCatalogError,
   showAdvancedDualModel,
@@ -137,6 +147,7 @@ export function Composer({
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [followUpMode, setFollowUpMode] = useState<'queue' | 'steer'>('queue');
   const [statsOpen, setStatsOpen] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const chips = thread.draftChips ?? [];
@@ -179,6 +190,15 @@ export function Composer({
     thread.status === 'verifying' ||
     thread.status === 'queued' ||
     thread.status === 'awaiting_input';
+
+  useEffect(() => {
+    if (!isBusy) return;
+    const start = activeTurn?.createdAt || Date.now();
+    const tick = () => setElapsedMs(Math.max(0, Date.now() - start));
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [isBusy, activeTurn?.createdAt]);
 
   const slashItems: SlashItem[] = useMemo(() => {
     if (!slashMatch) return [];
@@ -417,7 +437,7 @@ export function Composer({
   return (
     <div
       ref={dockRef}
-      className="floating-composer-dock"
+      className={`floating-composer-dock${dockSettling && !centered ? ' ag-dock-settle' : ''}`}
       data-centered={centered ? 'true' : undefined}
     >
       <div className="floating-composer-inner">
@@ -457,7 +477,7 @@ export function Composer({
                     borderRadius: 7,
                     background: idx === selectedIdx ? 'var(--bg-surface-active)' : 'transparent',
                     textAlign: 'left',
-                    fontSize: 12.5,
+                    fontSize: 'calc(12.5px * var(--text-scale, 1))',
                   }}
                 >
                   {s.kind === 'symbol' ? (
@@ -488,7 +508,7 @@ export function Composer({
               gap: 4,
             }}
           >
-            <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div style={{ fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5 }}>
               <Clock size={11} aria-hidden="true" />
               <span>Queued follow-ups ({queued.length})</span>
             </div>
@@ -499,7 +519,7 @@ export function Composer({
                   display: 'flex',
                   alignItems: 'center',
                   gap: 8,
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                   color: 'var(--text-secondary)',
                 }}
               >
@@ -535,7 +555,7 @@ export function Composer({
               borderRadius: 9,
               border: '1px solid var(--border-default)',
               background: 'var(--bg-elevated)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
               color: 'var(--accent-amber)',
               display: 'flex',
               alignItems: 'center',
@@ -560,30 +580,26 @@ export function Composer({
           className="codex-composer-shell"
         >
           {isBusy && (
-            <div
-              role="status"
-              aria-atomic="true"
-              style={{
-                padding: '7px 18px',
-                borderBottom: '1px solid var(--border-subtle)',
-                fontSize: 11.5,
-                color: 'var(--text-secondary)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span className="status-orb" aria-hidden="true" />
-              <span className="shimmer-text">
-                {thread.status === 'queued'
-                  ? 'Waiting in execution queue...'
-                  : thread.status === 'scouting'
-                    ? 'Inspecting relevant files & symbols...'
-                    : thread.status === 'verifying'
-                      ? 'Verifying changes...'
-                      : thread.status === 'awaiting_input'
-                        ? 'Waiting for your answer above...'
-                        : `Working — type below to ${followUpMode === 'queue' ? 'queue follow-up' : 'steer next step'}`}
+            <div className="ag-composer-working" role="status" aria-atomic="true">
+              <span className="shimmer-text ag-working-label">
+                {deriveActiveStatusLabel(activeTurn, thread.status)}
+              </span>
+              <span className="ag-composer-working-right">
+                <span className="ag-composer-working-hint">
+                  {thread.status === 'awaiting_input'
+                    ? 'Answer above'
+                    : followUpMode === 'queue'
+                      ? 'Type to queue'
+                      : 'Type to steer'}
+                </span>
+                <span className="tabular-nums ag-working-timer">
+                  {formatElapsedDuration(elapsedMs)}
+                </span>
+                <ChevronRight
+                  size={12}
+                  className="ag-working-chevron"
+                  aria-hidden="true"
+                />
               </span>
             </div>
           )}
@@ -620,7 +636,7 @@ export function Composer({
                     ) : (
                       <FileCode2 size={11} aria-hidden="true" />
                     )}
-                    <span className="codex-pill-label mono" style={{ fontSize: 11 }}>
+                    <span className="codex-pill-label mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                       {isImageGen ? 'Create image' : c.label}
                     </span>
                     <button
@@ -669,7 +685,7 @@ export function Composer({
               border: 'none',
               background: 'transparent',
               padding: '13px 18px 6px',
-              fontSize: 14,
+              fontSize: 'calc(14px * var(--text-scale, 1))',
               lineHeight: 1.5,
               minHeight: 40,
               maxHeight: 200,
@@ -683,6 +699,7 @@ export function Composer({
             vram={vram}
             latestTelemetry={latestTelemetry}
             inferenceProvider={inferenceProvider}
+            providerAccountTier={providerAccountTier}
             toolSystem={toolSystem}
             modelCatalogError={modelCatalogError}
             showAdvancedDualModel={showAdvancedDualModel}

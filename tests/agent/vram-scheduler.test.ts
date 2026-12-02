@@ -90,8 +90,10 @@ describe('VRAM Scheduler & Effort Profiles', () => {
 
     expect(formatEffortSystemDirective('low', 'build')).toContain('simple, short, direct code');
     expect(formatEffortSystemDirective('xhigh', 'build')).toContain('ULTRA');
-    expect(formatEffortSystemDirective('low', 'plan')).toContain('3-5 concise steps');
-    expect(formatEffortSystemDirective('xhigh', 'plan')).toContain('Architecture-Grade Plan');
+    expect(formatEffortSystemDirective('low', 'plan')).toContain('Brief Fundamentals Plan');
+    expect(formatEffortSystemDirective('medium', 'plan')).toContain('Balanced Fundamentals Plan');
+    expect(formatEffortSystemDirective('high', 'plan')).toContain('Detailed System Fundamentals Plan');
+    expect(formatEffortSystemDirective('xhigh', 'plan')).toContain('Architecture-Grade Fundamentals Plan');
 
     // Small <=4B models auto-disable thinking at medium effort to avoid <think> exhaustion
     const tinyOpts = scheduler.resolveRoleOptions({

@@ -41,6 +41,16 @@ export interface RawCloudModelMetadata {
   max_input_tokens?: number;
   inputTokenLimit?: number;
   top_provider?: { context_length?: number };
+  pricing?: {
+    prompt?: string | number;
+    completion?: string | number;
+  };
+  architecture?: {
+    modality?: string;
+    input_modalities?: string[];
+    output_modalities?: string[];
+  };
+  supported_parameters?: string[];
   capabilities?: {
     completion_chat?: boolean;
     function_calling?: boolean;
@@ -192,11 +202,16 @@ function scoreModelOrder(provider: CloudProvider, id: string): number {
     return 8;
   }
   if (provider === 'openrouter') {
-    if (lower.includes('anthropic/claude')) return 0;
-    if (lower.includes('openai/gpt')) return 1;
-    if (lower.includes('deepseek')) return 2;
-    if (lower.includes('google/gemini')) return 3;
-    return 8;
+    if (lower === 'openrouter/free') return 0;
+    if (lower.includes('nvidia/nemotron') || lower.includes('nemotron')) return 1;
+    if (lower.includes('anthropic/claude')) return 2;
+    if (lower.includes('openai/gpt')) return 3;
+    if (lower.includes('deepseek')) return 4;
+    if (lower.includes('google/gemini')) return 5;
+    if (lower.includes('qwen')) return 6;
+    if (lower.includes('meta-llama')) return 7;
+    if (lower.includes('mistral')) return 8;
+    return 10;
   }
   // gemini
   if (lower.includes('gemini-2.5-pro') || lower.includes('gemini-3')) return 0;
@@ -772,15 +787,35 @@ export class CloudClient {
       data?: Array<{ id: string } & RawCloudModelMetadata>;
     };
     const items = (data.data ?? [])
-      .filter(
-        (m) =>
-          m.id &&
-          !isNonChatModelId(m.id) &&
-          m.capabilities?.completion_chat !== false,
-      )
+      .filter((m) => {
+        if (!m.id || m.capabilities?.completion_chat === false) return false;
+        if (
+          provider === 'openrouter' &&
+          Array.isArray(m.architecture?.output_modalities) &&
+          m.architecture.output_modalities.length > 0 &&
+          !m.architecture.output_modalities.includes('text')
+        ) {
+          return false;
+        }
+        return !isNonChatModelId(m.id);
+      })
       .map((m): OllamaModelInfo => {
         const id = m.id;
         const lower = id.toLowerCase();
+        const supportedParams = Array.isArray(m.supported_parameters)
+          ? m.supported_parameters
+          : null;
+        const promptCost = m.pricing?.prompt !== undefined ? Number(m.pricing.prompt) : NaN;
+        const completionCost =
+          m.pricing?.completion !== undefined ? Number(m.pricing.completion) : NaN;
+        const isFree =
+          provider === 'openrouter' &&
+          (lower.endsWith(':free') ||
+            lower === 'openrouter/free' ||
+            (Number.isFinite(promptCost) &&
+              Number.isFinite(completionCost) &&
+              promptCost === 0 &&
+              completionCost === 0));
         const isThinking =
           provider === 'deepseek'
             ? lower.includes('reasoner') || lower.includes('r1') || lower.includes('v4')
@@ -791,20 +826,33 @@ export class CloudClient {
                     lower,
                   )
                 : provider === 'openrouter'
-                  ? /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking)/i.test(lower)
+                  ? Boolean(
+                      supportedParams?.includes('reasoning') ||
+                        supportedParams?.includes('include_reasoning') ||
+                        /(claude|reasoner|r1|v4|o3|o4|gpt-5|gpt-6|thinking|nemotron|qwq|qwen3)/i.test(
+                          lower,
+                        ),
+                    )
                   : isOpenAiReasoningModel(id);
         return {
           name: id,
           displayName: id,
           provider,
           sizeBytes: 0,
-          parameterSize: 'Cloud',
+          parameterSize: isFree ? 'Free' : 'Cloud',
           quantizationLevel: 'API',
+          ...(provider === 'openrouter' ? { isFree } : {}),
           capabilities: {
-            tools: m.capabilities?.function_calling ?? true,
+            tools:
+              provider === 'openrouter' && supportedParams
+                ? supportedParams.includes('tools')
+                : (m.capabilities?.function_calling ?? true),
             thinking: isThinking,
             vision:
-              provider === 'openrouter' ||
+              (provider === 'openrouter' &&
+                (Array.isArray(m.architecture?.input_modalities)
+                  ? m.architecture.input_modalities.includes('image')
+                  : true)) ||
               (provider === 'mistral' &&
                 (m.capabilities?.vision ??
                   /(pixtral|mistral-large|mistral-medium|mistral-small|magistral|ministral)/i.test(
@@ -823,10 +871,45 @@ export class CloudClient {
 
     items.sort(
       (a, b) =>
+        Number(Boolean(b.isFree)) - Number(Boolean(a.isFree)) ||
         scoreModelOrder(provider, a.name) - scoreModelOrder(provider, b.name) ||
         a.name.localeCompare(b.name),
     );
-    return items.slice(0, provider === 'openrouter' ? 150 : 250);
+    return provider === 'openrouter' ? items : items.slice(0, 250);
+  }
+
+  async fetchOpenRouterAccountTier(
+    apiKey: string,
+    baseUrlOverride?: string,
+  ): Promise<'free' | 'paid' | undefined> {
+    const key = apiKey.trim();
+    if (!key) return undefined;
+    const base = resolveCloudBaseUrl('openrouter', baseUrlOverride);
+    try {
+      const res = await fetch(`${base}/key`, {
+        headers: {
+          Authorization: `Bearer ${key}`,
+        },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!res.ok) return undefined;
+      const json = (await res.json()) as {
+        data?: {
+          is_free_tier?: boolean;
+          limit_remaining?: number | null;
+        };
+      };
+      const info = json.data;
+      if (!info) return undefined;
+      if (typeof info.limit_remaining === 'number' && info.limit_remaining > 0) {
+        return 'paid';
+      }
+      if (info.is_free_tier === true) return 'free';
+      if (info.is_free_tier === false) return 'paid';
+      return undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async chatStream(
@@ -1095,6 +1178,9 @@ export class CloudClient {
             if (tc.function?.name) existing.name += tc.function.name;
             if (tc.function?.arguments) existing.rawArgs += tc.function.arguments;
             toolAccum.set(idx, existing);
+            if (existing.name) {
+              req.onToolCallProgress?.({ name: existing.name, rawArgs: existing.rawArgs });
+            }
           }
         }
       };
@@ -1612,6 +1698,9 @@ export class CloudClient {
             name: ev.content_block.name,
             rawJson: '',
           });
+          if (ev.content_block.type === 'tool_use' && ev.content_block.name) {
+            req.onToolCallProgress?.({ name: ev.content_block.name, rawArgs: '' });
+          }
         }
         if (ev.type === 'content_block_delta' && ev.delta) {
           if (firstTokenAt === null) firstTokenAt = Date.now();
@@ -1623,7 +1712,12 @@ export class CloudClient {
             req.onContentDelta?.(ev.delta.text);
           } else if (ev.delta.type === 'input_json_delta' && ev.delta.partial_json && ev.index !== undefined) {
             const b = blockAccum.get(ev.index);
-            if (b) b.rawJson += ev.delta.partial_json;
+            if (b) {
+              b.rawJson += ev.delta.partial_json;
+              if (b.type === 'tool_use' && b.name) {
+                req.onToolCallProgress?.({ name: b.name, rawArgs: b.rawJson });
+              }
+            }
           }
         }
       };
@@ -1925,6 +2019,10 @@ export class CloudClient {
           }
           if (part.functionCall?.name) {
             if (firstTokenAt === null) firstTokenAt = Date.now();
+            req.onToolCallProgress?.({
+              name: part.functionCall.name,
+              rawArgs: JSON.stringify(part.functionCall.args ?? {}),
+            });
             toolCalls.push({
               id: `gemini_call_${toolCalls.length}`,
               name: part.functionCall.name,

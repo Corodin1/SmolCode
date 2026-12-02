@@ -215,7 +215,7 @@ export function SwarmMissionControl({
           <div style={{ minWidth: 0 }}>
             <div
               style={{
-                fontSize: 13,
+                fontSize: 'calc(13px * var(--text-scale, 1))',
                 fontWeight: 600,
                 color: 'var(--text-primary)',
                 overflow: 'hidden',
@@ -227,7 +227,7 @@ export function SwarmMissionControl({
             </div>
             <div
               className="mono tabular-nums"
-              style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', gap: 8 }}
+              style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)', display: 'flex', gap: 8 }}
             >
               <span>{counts.active > 0 ? `${counts.active} working` : swarm.status}</span>
               <span>·</span>
@@ -285,11 +285,11 @@ export function SwarmMissionControl({
           <div className="swarm-section-stack">
             <div className="swarm-goal-card">
               <div className="swarm-eyebrow">SWARM GOAL</div>
-              <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+              <div style={{ fontSize: 'calc(13.5px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-primary)' }}>
                 {swarm.plan?.goalTitle || swarm.title}
               </div>
               {swarm.plan?.goalLine && (
-                <div style={{ fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.45 }}>
+                <div style={{ fontSize: 'calc(12px * var(--text-scale, 1))', color: 'var(--text-secondary)', lineHeight: 1.45 }}>
                   {swarm.plan.goalLine}
                 </div>
               )}
@@ -320,27 +320,27 @@ export function SwarmMissionControl({
                       gap: 8,
                     }}
                   >
-                    <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                    <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-primary)' }}>
                       {grp.title}
                     </span>
-                    <span className="codex-pill mono" style={{ height: 18, fontSize: 10, padding: '0 6px' }}>
+                    <span className="codex-pill mono" style={{ height: 18, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
                       {grpDone}/{Math.max(groupWorkers.length, grp.workerNames.length)}
                     </span>
                   </div>
-                  <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                  <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
                     {grp.goal}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 }}>
                     {groupWorkers.map((w) => (
                       <div key={w.id} className="swarm-mini-worker-row">
                         {renderStatusIcon(w.status)}
-                        <span className="mono" style={{ fontWeight: 600, fontSize: 11.5 }}>
+                        <span className="mono" style={{ fontWeight: 600, fontSize: 'calc(11.5px * var(--text-scale, 1))' }}>
                           @{w.name}
                         </span>
                         <span
                           style={{
                             color: 'var(--text-muted)',
-                            fontSize: 11,
+                            fontSize: 'calc(11px * var(--text-scale, 1))',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
@@ -355,7 +355,7 @@ export function SwarmMissionControl({
                             className="codex-pill pressable"
                             style={{
                               height: 20,
-                              fontSize: 10,
+                              fontSize: 'calc(10px * var(--text-scale, 1))',
                               padding: '0 6px',
                               borderColor: 'var(--accent-green)',
                               color: 'var(--accent-green)',
@@ -368,7 +368,7 @@ export function SwarmMissionControl({
                           </button>
                         )}
                         {w.mergeStatus === 'merged' && (
-                          <span style={{ fontSize: 10.5, color: 'var(--accent-green)' }}>Merged</span>
+                          <span style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--accent-green)' }}>Merged</span>
                         )}
                       </div>
                     ))}
@@ -393,7 +393,7 @@ export function SwarmMissionControl({
                     style={{
                       height: 22,
                       padding: '0 8px',
-                      fontSize: 10.5,
+                      fontSize: 'calc(10.5px * var(--text-scale, 1))',
                       borderColor: active ? 'var(--accent-brand)' : 'var(--border-subtle)',
                       background: active ? 'var(--accent-brand-soft)' : 'transparent',
                       color: active ? 'var(--text-primary)' : 'var(--text-muted)',
@@ -420,7 +420,7 @@ export function SwarmMissionControl({
                         {m.to}
                       </span>
                       <span className="swarm-kind-badge">{m.kind}</span>
-                      <span className="mono" style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)' }}>
+                      <span className="mono" style={{ marginLeft: 'auto', fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                         {formatClock(m.timestamp)}
                       </span>
                     </div>
@@ -441,7 +441,7 @@ export function SwarmMissionControl({
                     borderRadius: 7,
                     border: '1px solid var(--border-default)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 11,
+                    fontSize: 'calc(11px * var(--text-scale, 1))',
                     padding: '0 6px',
                   }}
                 >
@@ -464,7 +464,7 @@ export function SwarmMissionControl({
                     border: '1px solid var(--border-default)',
                     background: 'var(--bg-elevated)',
                     padding: '0 9px',
-                    fontSize: 12,
+                    fontSize: 'calc(12px * var(--text-scale, 1))',
                   }}
                 />
                 <button
@@ -507,46 +507,46 @@ export function SwarmMissionControl({
                   <div key={w.id} className="swarm-worker-card" data-running={isRunning ? 'true' : 'false'}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                       {renderStatusIcon(w.status)}
-                      <span className="mono" style={{ fontWeight: 650, fontSize: 12.5 }}>
+                      <span className="mono" style={{ fontWeight: 650, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
                         @{w.name}
                       </span>
-                      <span className="codex-pill" style={{ height: 18, fontSize: 10, padding: '0 6px' }}>
+                      <span className="codex-pill" style={{ height: 18, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
                         {w.role}
                       </span>
-                      <span className="codex-pill mono" style={{ height: 18, fontSize: 10, padding: '0 6px' }}>
+                      <span className="codex-pill mono" style={{ height: 18, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
                         {w.provider} · {w.model || 'default'}
                       </span>
                       <span
                         className="mono tabular-nums"
-                        style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--text-muted)' }}
+                        style={{ marginLeft: 'auto', fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}
                       >
                         {w.tokensUsed > 0 ? `${w.tokensUsed} tok · ` : ''}
                         {formatDuration(w.durationMs)}
                       </span>
                     </div>
 
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
                       {w.currentAction && isRunning ? w.currentAction : w.summary || w.brief.slice(0, 140)}
                     </div>
 
                     {w.worktreeBranch && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <span className="codex-pill mono" style={{ height: 19, fontSize: 10, padding: '0 6px' }}>
+                        <span className="codex-pill mono" style={{ height: 19, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
                           <GitBranch size={10} aria-hidden="true" />
                           <span>{w.worktreeBranch}</span>
                         </span>
                         {w.modifiedFiles && w.modifiedFiles.length > 0 && (
-                          <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                          <span className="mono" style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                             {w.modifiedFiles.length} file{w.modifiedFiles.length === 1 ? '' : 's'} changed
                           </span>
                         )}
                         {w.mergeStatus === 'merged' && (
-                          <span style={{ fontSize: 11, color: 'var(--accent-green)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--accent-green)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                             <Check size={11} aria-hidden="true" /> Merged
                           </span>
                         )}
                         {w.mergeStatus === 'discarded' && (
-                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Discarded</span>
+                          <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>Discarded</span>
                         )}
                       </div>
                     )}
@@ -558,7 +558,7 @@ export function SwarmMissionControl({
                         onClick={() =>
                           setExpandedWorkers((prev) => ({ ...prev, [w.id]: !prev[w.id] }))
                         }
-                        style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                        style={{ height: 22, padding: '0 8px', fontSize: 'calc(10.5px * var(--text-scale, 1))' }}
                       >
                         {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                         <span>Tools ({w.toolCalls.length})</span>
@@ -573,7 +573,7 @@ export function SwarmMissionControl({
                           style={{
                             height: 22,
                             padding: '0 8px',
-                            fontSize: 10.5,
+                            fontSize: 'calc(10.5px * var(--text-scale, 1))',
                             color: 'var(--accent-red)',
                           }}
                         >
@@ -589,7 +589,7 @@ export function SwarmMissionControl({
                             className="codex-pill pressable hover-surface"
                             onClick={() => void handleViewDiff(w)}
                             disabled={busyWorkerId === w.id}
-                            style={{ height: 22, padding: '0 8px', fontSize: 10.5 }}
+                            style={{ height: 22, padding: '0 8px', fontSize: 'calc(10.5px * var(--text-scale, 1))' }}
                           >
                             <span>{diff ? 'Hide Diff' : 'View Diff'}</span>
                           </button>
@@ -601,7 +601,7 @@ export function SwarmMissionControl({
                             style={{
                               height: 22,
                               padding: '0 8px',
-                              fontSize: 10.5,
+                              fontSize: 'calc(10.5px * var(--text-scale, 1))',
                               borderColor: 'var(--accent-green)',
                               background: 'var(--accent-green-soft)',
                               color: 'var(--accent-green)',
@@ -618,7 +618,7 @@ export function SwarmMissionControl({
                             style={{
                               height: 22,
                               padding: '0 8px',
-                              fontSize: 10.5,
+                              fontSize: 'calc(10.5px * var(--text-scale, 1))',
                               color: 'var(--accent-red)',
                             }}
                           >
@@ -632,7 +632,7 @@ export function SwarmMissionControl({
                     {expanded && (
                       <div className="swarm-worker-tools">
                         {w.toolCalls.length === 0 ? (
-                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>No tool calls yet.</div>
+                          <div style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>No tool calls yet.</div>
                         ) : (
                           w.toolCalls.map((tc) => (
                             <div key={tc.id} className="swarm-worker-tool-row">
@@ -697,20 +697,20 @@ export function SwarmMissionControl({
                   <div className="swarm-timeline-dot" data-kind={ev.kind} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-primary)' }}>
+                      <span className="mono" style={{ fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-primary)' }}>
                         {ev.actor}
                       </span>
                       <span className="swarm-kind-badge">{ev.kind}</span>
-                      <span className="mono" style={{ marginLeft: 'auto', fontSize: 10, color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                      <span className="mono" style={{ marginLeft: 'auto', fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                         <Clock size={9} aria-hidden="true" />
                         {formatClock(ev.timestamp)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                    <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-secondary)', marginTop: 2 }}>
                       {ev.summary}
                     </div>
                     {ev.detail && (
-                      <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
+                      <div style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)', marginTop: 2 }}>
                         {ev.detail}
                       </div>
                     )}

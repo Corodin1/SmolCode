@@ -145,6 +145,12 @@ export class LocalOpenAiClient {
     if (req.options?.top_p !== undefined) {
       body.top_p = req.options.top_p;
     }
+    if (req.options?.repeat_penalty !== undefined) {
+      body.repeat_penalty = req.options.repeat_penalty;
+    }
+    if (req.options?.presence_penalty !== undefined) {
+      body.presence_penalty = req.options.presence_penalty;
+    }
     if (req.options?.num_predict) {
       body.max_tokens = req.options.num_predict;
     }

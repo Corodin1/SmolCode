@@ -129,7 +129,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
           padding: '6px 11px',
           borderBottom: '1px solid var(--border-subtle)',
           background: 'var(--bg-surface)',
-          fontSize: 11,
+          fontSize: 'calc(11px * var(--text-scale, 1))',
           color: 'var(--text-muted)',
         }}
       >
@@ -137,7 +137,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
           <span className="mono" style={{ fontWeight: 550, color: 'var(--text-secondary)' }}>
             {language || 'text'}
           </span>
-          <span className="mono tabular-nums" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+          <span className="mono tabular-nums" style={{ fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
             {lines.length} {lines.length === 1 ? 'line' : 'lines'}
           </span>
         </div>
@@ -155,7 +155,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
             border: '1px solid var(--border-subtle)',
             background: copied ? 'var(--accent-green-soft)' : 'transparent',
             color: copied ? 'var(--accent-green)' : 'var(--text-secondary)',
-            fontSize: 11,
+            fontSize: 'calc(11px * var(--text-scale, 1))',
           }}
         >
           {copied ? <Check size={11} aria-hidden="true" /> : <Copy size={11} aria-hidden="true" />}
@@ -168,7 +168,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
           margin: 0,
           padding: '10px 12px',
           overflowX: 'auto',
-          fontSize: 12.5,
+          fontSize: 'var(--text-code-size, 12.5px)',
           lineHeight: 1.52,
         }}
       >

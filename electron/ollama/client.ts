@@ -56,6 +56,7 @@ export interface OllamaChatRequest {
   signal?: AbortSignal;
   onThinkingDelta?: (delta: string) => void;
   onContentDelta?: (delta: string) => void;
+  onToolCallProgress?: (info: { name: string; rawArgs: string }) => void;
 }
 
 export interface ParsedToolCall {

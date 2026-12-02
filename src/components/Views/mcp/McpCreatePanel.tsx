@@ -169,7 +169,7 @@ export function McpCreatePanel({
                     : '1px solid var(--border-default)',
                   background: active ? 'var(--accent-brand-soft)' : 'var(--bg-surface)',
                   color: active ? 'var(--text-primary)' : 'var(--text-secondary)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                   fontWeight: 500,
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -194,7 +194,7 @@ export function McpCreatePanel({
             border: '1px solid var(--border-subtle)',
             background: 'transparent',
             color: 'var(--text-secondary)',
-            fontSize: 12,
+            fontSize: 'calc(12px * var(--text-scale, 1))',
           }}
         >
           Close
@@ -210,7 +210,7 @@ export function McpCreatePanel({
             border: '1px solid color-mix(in srgb, var(--accent-red) 40%, var(--border-subtle))',
             background: 'var(--accent-red-soft)',
             color: 'var(--accent-red)',
-            fontSize: 11.5,
+            fontSize: 'calc(11.5px * var(--text-scale, 1))',
           }}
         >
           {errorMsg}
@@ -233,7 +233,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <select
@@ -246,7 +246,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             >
               <option value="stdio">stdio</option>
@@ -264,7 +264,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
           </div>
@@ -285,7 +285,7 @@ export function McpCreatePanel({
                   borderRadius: 8,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                 }}
               />
               <input
@@ -301,7 +301,7 @@ export function McpCreatePanel({
                   borderRadius: 8,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                 }}
               />
             </div>
@@ -320,7 +320,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
               }}
             />
           )}
@@ -339,7 +339,7 @@ export function McpCreatePanel({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -364,15 +364,15 @@ export function McpCreatePanel({
               borderRadius: 8,
               border: '1px solid var(--border-default)',
               background: 'var(--bg-canvas)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
             }}
           />
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11.5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 'calc(11.5px * var(--text-scale, 1))' }}>
               {parsedJson.servers.length > 0 ? (
                 parsedJson.servers.map((srv) => (
-                  <span key={srv.name} className="codex-pill mono" style={{ height: 22, fontSize: 11 }}>
+                  <span key={srv.name} className="codex-pill mono" style={{ height: 22, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
                     {srv.name} ({srv.transport})
                   </span>
                 ))
@@ -394,7 +394,7 @@ export function McpCreatePanel({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -420,7 +420,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <input
@@ -435,7 +435,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
             <select
@@ -448,7 +448,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             >
               {project && <option value="repo">Workspace</option>}
@@ -470,7 +470,7 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
               }}
             />
             <input
@@ -485,13 +485,13 @@ export function McpCreatePanel({
                 borderRadius: 8,
                 border: '1px solid var(--border-default)',
                 background: 'var(--bg-canvas)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
               }}
             />
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+            <span style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
               Generates a zero-dependency Node.js <code className="mono">server.mjs</code> in{' '}
               <code className="mono">
                 {project && scaffoldScope === 'repo' ? '.smolcode/mcp/' : '~/.smolcode/mcp/'}
@@ -509,7 +509,7 @@ export function McpCreatePanel({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >

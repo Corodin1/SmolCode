@@ -74,13 +74,36 @@ describe('Codemode Sandboxed TypeScript SDK', () => {
       'finish_turn',
     ]);
 
-    const planTools = buildToolListForThread('plan', [], { toolSystem: 'codemode' });
+    const planTools = buildToolListForThread('plan', [], {
+      toolSystem: 'codemode',
+      enableSubagents: true,
+    });
     expect(planTools.map((t) => t.function.name)).toEqual([
       'execute_code',
       'request_user_input',
       'propose_plan',
       'finish_turn',
     ]);
+  });
+
+  it('blocks file mutations and shell commands inside codemode when readOnly is true', async () => {
+    const resWrite = await runCodemodeScript({
+      code: "await smolcode.fs.createFile('src/new.ts', 'export const x = 1;');",
+      readOnly: true,
+      dispatchTool: async () => ({ output: 'should not run' }),
+    });
+    expect(resWrite.isError).toBe(true);
+    expect(resWrite.denied).toBe(true);
+    expect(resWrite.output).toContain('Plan Mode is active');
+
+    const resShell = await runCodemodeScript({
+      code: "await smolcode.shell.run('echo hi');",
+      readOnly: true,
+      dispatchTool: async () => ({ output: 'should not run' }),
+    });
+    expect(resShell.isError).toBe(true);
+    expect(resShell.denied).toBe(true);
+    expect(resShell.output).toContain('Plan Mode is active');
   });
 
   it('runs an end-to-end cloud OpenAI + Codemode turn in AgentOrchestrator', async () => {

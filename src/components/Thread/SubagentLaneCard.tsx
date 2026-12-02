@@ -23,29 +23,34 @@ export function SubagentLaneCard({ run }: SubagentLaneCardProps) {
         display: 'flex',
         flexDirection: 'column',
         gap: 4,
-        fontSize: 11.5,
+        fontSize: 'calc(11.5px * var(--text-scale, 1))',
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
         {isRunning ? (
-          <span className="status-orb" aria-hidden="true" />
+          <Bot size={12} style={{ color: 'var(--accent-brand)', flexShrink: 0 }} aria-hidden="true" />
         ) : isErr ? (
           <XCircle size={12} style={{ color: 'var(--accent-red)', flexShrink: 0 }} aria-hidden="true" />
         ) : (
           <CheckCircle2 size={12} style={{ color: 'var(--accent-green)', flexShrink: 0 }} aria-hidden="true" />
         )}
-        <Bot size={12} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
-        <span style={{ fontWeight: 600, textTransform: 'capitalize' }}>{run.role}</span>
-        <span className="codex-pill mono" style={{ height: 19, fontSize: 10, padding: '0 6px' }}>
+        {!isRunning && <Bot size={12} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />}
+        <span
+          className={isRunning ? 'shimmer-text' : undefined}
+          style={{ fontWeight: 600, textTransform: 'capitalize' }}
+        >
+          {run.role}
+        </span>
+        <span className="codex-pill mono" style={{ height: 19, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
           {run.provider} · {run.model || 'default'}
         </span>
         {run.worktreeBranch && (
-          <span className="codex-pill mono" style={{ height: 19, fontSize: 10, padding: '0 6px' }}>
+          <span className="codex-pill mono" style={{ height: 19, fontSize: 'calc(10px * var(--text-scale, 1))', padding: '0 6px' }}>
             <GitBranch size={10} aria-hidden="true" />
             <span>{run.worktreeBranch}</span>
           </span>
         )}
-        <span className="mono tabular-nums" style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: 10.5 }}>
+        <span className="mono tabular-nums" style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: 'calc(10.5px * var(--text-scale, 1))' }}>
           {run.tokensUsed > 0 ? `${run.tokensUsed} tok · ` : ''}
           {run.durationMs}ms
         </span>

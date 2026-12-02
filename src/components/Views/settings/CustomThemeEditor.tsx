@@ -196,10 +196,10 @@ export function CustomThemeEditor({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ fontSize: 12.5, fontWeight: 500 }}>
+          <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>
             Custom Themes ({customThemes.length})
           </span>
-          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
             Craft your own palette with live preview &amp; automatic contrast harmony
           </span>
         </div>
@@ -215,7 +215,7 @@ export function CustomThemeEditor({
               border: '1px solid var(--border-default)',
               background: 'var(--bg-elevated)',
               color: 'var(--text-primary)',
-              fontSize: 12,
+              fontSize: 'calc(12px * var(--text-scale, 1))',
               fontWeight: 500,
               display: 'inline-flex',
               alignItems: 'center',
@@ -331,7 +331,7 @@ export function CustomThemeEditor({
                   <div style={{ minWidth: 0 }}>
                     <div
                       style={{
-                        fontSize: 12,
+                        fontSize: 'calc(12px * var(--text-scale, 1))',
                         fontWeight: 550,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -340,7 +340,7 @@ export function CustomThemeEditor({
                     >
                       {ct.name}
                     </div>
-                    <div style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'capitalize' }}>
+                    <div style={{ fontSize: 'calc(10px * var(--text-scale, 1))', color: 'var(--text-muted)', textTransform: 'capitalize' }}>
                       Custom · {ct.base}
                     </div>
                   </div>
@@ -443,7 +443,7 @@ export function CustomThemeEditor({
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <Sparkles size={14} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
-              <span style={{ fontSize: 13, fontWeight: 600 }}>
+              <span style={{ fontSize: 'calc(13px * var(--text-scale, 1))', fontWeight: 600 }}>
                 {editingId ? 'Edit Custom Theme' : 'New Custom Theme'}
               </span>
             </div>
@@ -469,7 +469,7 @@ export function CustomThemeEditor({
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1.3fr 1fr 1fr', gap: 10 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'calc(12px * var(--text-scale, 1))' }}>
               <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>Theme Name</span>
               <input
                 type="text"
@@ -484,12 +484,12 @@ export function CustomThemeEditor({
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-surface)',
                   color: 'var(--text-primary)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
             </label>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'calc(12px * var(--text-scale, 1))' }}>
               <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>Base Mode</span>
               <div style={{ display: 'flex', gap: 5 }}>
                 {(['dark', 'light'] as const).map((m) => (
@@ -508,7 +508,7 @@ export function CustomThemeEditor({
                           : '1px solid var(--border-default)',
                       background: base === m ? 'var(--accent-brand-soft)' : 'var(--bg-surface)',
                       textTransform: 'capitalize',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                       fontWeight: 500,
                     }}
                   >
@@ -518,7 +518,7 @@ export function CustomThemeEditor({
               </div>
             </div>
 
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'calc(12px * var(--text-scale, 1))' }}>
               <span style={{ fontWeight: 500, color: 'var(--text-secondary)' }}>Start From</span>
               <select
                 value={seedPreset}
@@ -531,7 +531,7 @@ export function CustomThemeEditor({
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-surface)',
                   color: 'var(--text-primary)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                 }}
               >
                 {THEME_PRESETS.map((p) => (
@@ -560,7 +560,7 @@ export function CustomThemeEditor({
                     gap: 5,
                   }}
                 >
-                  <span style={{ fontSize: 11, fontWeight: 500, color: 'var(--text-secondary)' }}>
+                  <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 500, color: 'var(--text-secondary)' }}>
                     {field.label}
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -595,7 +595,7 @@ export function CustomThemeEditor({
                         border: '1px solid var(--border-subtle)',
                         background: 'var(--bg-elevated)',
                         color: 'var(--text-primary)',
-                        fontSize: 11,
+                        fontSize: 'calc(11px * var(--text-scale, 1))',
                       }}
                     />
                   </div>
@@ -607,13 +607,13 @@ export function CustomThemeEditor({
           {/* Live App & Chat Pill Preview */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+              <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', fontWeight: 600, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                 Live Preview
               </span>
               <span
                 className="mono"
                 style={{
-                  fontSize: 11,
+                  fontSize: 'calc(11px * var(--text-scale, 1))',
                   color: textContrast >= 4.5 ? 'var(--accent-green)' : 'var(--accent-amber)',
                 }}
               >
@@ -665,7 +665,7 @@ export function CustomThemeEditor({
                       background: previewVars['--bg-surface'],
                       border: `1px solid ${previewVars['--border-subtle']}`,
                       color: previewVars['--text-primary'],
-                      fontSize: 11,
+                      fontSize: 'calc(11px * var(--text-scale, 1))',
                     }}
                   >
                     Rework the composer pill
@@ -685,7 +685,7 @@ export function CustomThemeEditor({
                   }}
                 >
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 11, color: previewVars['--text-muted'] }}>
+                    <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: previewVars['--text-muted'] }}>
                       Ask SmolCode anything...
                     </span>
                   </div>
@@ -721,7 +721,7 @@ export function CustomThemeEditor({
                 border: '1px solid var(--border-default)',
                 background: 'transparent',
                 color: 'var(--text-secondary)',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -736,7 +736,7 @@ export function CustomThemeEditor({
                 padding: '0 14px',
                 borderRadius: 8,
                 border: 'none',
-                fontSize: 12,
+                fontSize: 'calc(12px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >

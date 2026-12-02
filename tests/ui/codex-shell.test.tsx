@@ -17,6 +17,7 @@ import { ActivityTimeline } from '../../src/components/Thread/ActivityTimeline';
 import { PlanCard } from '../../src/components/Thread/PlanCard';
 import { QuestionCard } from '../../src/components/Thread/QuestionCard';
 import { NewThreadHero } from '../../src/components/Thread/NewThreadHero';
+import { ApprovalCard } from '../../src/components/Thread/ApprovalCard';
 import { SubagentLaneCard } from '../../src/components/Thread/SubagentLaneCard';
 import { ThreadView } from '../../src/components/Thread/ThreadView';
 import { TurnItem } from '../../src/components/Thread/TurnItem';
@@ -25,10 +26,12 @@ import { McpView } from '../../src/components/Views/McpView';
 import { SkillsView } from '../../src/components/Views/SkillsView';
 import { Sidebar } from '../../src/components/Sidebar/Sidebar';
 import { Titlebar } from '../../src/components/Titlebar';
+import { App } from '../../src/App';
 import { DEFAULT_MCP_SERVERS, toDefaultServerConfig } from '../../electron/mcp/default-mcps';
 import { SwarmMissionControl } from '../../src/components/Swarm/SwarmMissionControl';
 import { SwarmSummaryCard } from '../../src/components/Swarm/SwarmSummaryCard';
 import { DEFAULT_APP_SETTINGS } from '../../src/state/defaults';
+import { formatElapsedDuration } from '../../src/utils/format-duration';
 import type { OllamaModelInfo, SwarmSession, ThreadRecord, TurnRecord } from '../../src/shared/types';
 
 afterEach(() => {
@@ -182,6 +185,10 @@ describe('SmolCode UI components', () => {
             id: 'p1',
             title: 'Refactor auth session',
             summary: 'Update token TTL cleanly',
+            architecture: 'Stateless JWT verifier backed by rotating signing keys',
+            stack: ['TypeScript', 'Node.js'],
+            components: ['TokenSigner', 'SessionMiddleware'],
+            designNotes: ['Rotate keys without invalidating active sessions'],
             steps: [{ id: 's1', title: 'Update ttl constant', status: 'pending' }],
           }}
           onApproveAndImplement={onApprove}
@@ -549,9 +556,10 @@ describe('SmolCode UI components', () => {
     fireEvent.click(pill, { ctrlKey: true });
     expect(onOpenFileInEditor).toHaveBeenCalledWith('src/app.ts');
 
-    // One-click Retry / Fix on failed tool
-    fireEvent.click(screen.getByRole('button', { name: 'Retry / Fix' }));
-    expect(onRetryToolError).toHaveBeenCalledWith(expect.objectContaining({ id: 't-err' }));
+    // Failed tool calls are hidden cleanly instead of surfacing Retry/Fix error banners
+    expect(screen.queryByText('Tool failed')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Retry / Fix' })).not.toBeInTheDocument();
+    expect(onRetryToolError).not.toHaveBeenCalled();
 
     // PlanCard shows progress counter & active step status
     expect(screen.getByText('1/2 steps')).toBeInTheDocument();
@@ -940,7 +948,7 @@ describe('SmolCode UI components', () => {
     expect(highContrast.backgroundColor).toBe('#070709');
   });
 
-  it('surfaces failed read_range / explore calls as visible Tool failed diagnostics instead of collapsing silently', () => {
+  it('hides failed read_range / explore calls while preserving successful reads', () => {
     render(
       <ActivityTimeline
         toolCalls={[
@@ -978,8 +986,9 @@ describe('SmolCode UI components', () => {
       />,
     );
 
-    expect(screen.getByText('Tool failed')).toBeInTheDocument();
-    expect(screen.getByText(/already called on this unchanged workspace state/i)).toBeInTheDocument();
+    expect(screen.queryByText('Tool failed')).not.toBeInTheDocument();
+    expect(screen.queryByText(/already called on this unchanged workspace state/i)).not.toBeInTheDocument();
+    expect(screen.getByText('Analyzed 1 file')).toBeInTheDocument();
   });
 
   it('supports Codex-style EffortSlider keyboard & drag interactions, Create image mode, and ChatGPT image cards + lightbox', async () => {
@@ -1159,8 +1168,11 @@ describe('SmolCode UI components', () => {
     expect(container.querySelectorAll('.codex-effort-spark').length).toBe(10);
   });
 
-  it('defaults frosted glass to subtle and organizes Fast Scout inside unified Model popover', () => {
-    expect(DEFAULT_APP_SETTINGS.glassIntensity).toBe('subtle');
+  it('defaults to blackHole theme settings and organizes Fast Scout inside unified Model popover', () => {
+    expect(DEFAULT_APP_SETTINGS.themePreset).toBe('blackHole');
+    expect(DEFAULT_APP_SETTINGS.glassIntensity).toBe('off');
+    expect(DEFAULT_APP_SETTINGS.fontSize).toBe('lg');
+    expect(DEFAULT_APP_SETTINGS.toolTimelineStyle).toBe('minimal');
     expect(DEFAULT_APP_SETTINGS.showAdvancedDualModel).toBe(true);
     const onUpdate = vi.fn();
 
@@ -1745,6 +1757,8 @@ describe('SmolCode UI components', () => {
     );
 
     expect(screen.getByAltText('SmolCode')).toBeInTheDocument();
+    expect(screen.getByAltText('SmolCode')).toHaveClass('ag-hero-logo');
+    expect(container.querySelector('.ag-logo-splash')?.textContent?.trim().length).toBeGreaterThan(0);
     expect(screen.getByText('SmolCode')).toBeInTheDocument();
     expect(screen.getByText('ArgonRepo')).toBeInTheDocument();
     expect(container.querySelector('.floating-composer-dock[data-centered="true"]')).toBeInTheDocument();
@@ -1965,7 +1979,15 @@ describe('SmolCode UI components', () => {
     fireEvent.click(within(missionControl).getByRole('tab', { name: /Timeline/i }));
     expect(within(missionControl).getByText('Initialized swarm')).toBeInTheDocument();
 
-    expect(THEME_PRESETS.length).toBe(21);
+    expect(THEME_PRESETS.length).toBe(22);
+    expect(THEME_PRESETS.find((p) => p.id === 'blackHole')).toMatchObject({
+      label: 'blackHole',
+      base: 'dark',
+      sidebarBg: '#0a0a0a',
+      canvasBg: '#000000',
+      elevatedBg: '#000000',
+      symbolColor: '#ffffff',
+    });
     const onSave = vi.fn(async () => {});
     render(
       <SettingsView
@@ -1982,6 +2004,7 @@ describe('SmolCode UI components', () => {
       />,
     );
 
+    expect(screen.getByText('blackHole')).toBeInTheDocument();
     expect(screen.getByText('Tokyo Night')).toBeInTheDocument();
     expect(screen.getByText('Claude Warm')).toBeInTheDocument();
     expect(screen.getByText('Antigravity Void')).toBeInTheDocument();
@@ -2229,5 +2252,494 @@ describe('SmolCode UI components', () => {
     const deleteCall = onSaveSettings.mock.calls.at(-1)?.[0];
     expect(deleteCall.customThemes).toHaveLength(0);
     expect(deleteCall.activeCustomThemeId).toBeNull();
+  });
+
+  it('applies Text Scale slider setting in SettingsView and syncs external prop updates', async () => {
+    const onSaveSettings = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <SettingsView
+        tab="appearance"
+        onChangeTab={vi.fn()}
+        settings={DEFAULT_APP_SETTINGS}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        onBack={vi.fn()}
+        onSaveSettings={onSaveSettings}
+        onRefreshModels={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const slider = screen.getByRole('slider', { name: 'Text Scale' }) as HTMLInputElement;
+    expect(slider.value).toBe('115');
+    expect(slider).toHaveAttribute('aria-valuetext', '115%');
+    expect(screen.getByRole('button', { name: 'Reset' })).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.change(slider, { target: { value: '120' } });
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ fontSize: 1.2 });
+    expect(slider.value).toBe('120');
+    expect(slider).toHaveAttribute('aria-valuetext', '120%');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    });
+    expect(onSaveSettings).toHaveBeenCalledWith({ fontSize: 1 });
+    expect(slider.value).toBe('100');
+    expect(screen.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument();
+
+    rerender(
+      <SettingsView
+        tab="appearance"
+        onChangeTab={vi.fn()}
+        settings={{ ...DEFAULT_APP_SETTINGS, fontSize: 0.9 }}
+        models={SAMPLE_MODELS}
+        vram={{ totalMb: 8192, freeMb: 4096, loadedModels: [] }}
+        projects={[]}
+        activeProject={null}
+        onBack={vi.fn()}
+        onSaveSettings={onSaveSettings}
+        onRefreshModels={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+    expect((screen.getByRole('slider', { name: 'Text Scale' }) as HTMLInputElement).value).toBe('90');
+    expect(screen.getByRole('slider', { name: 'Text Scale' })).toHaveAttribute('aria-valuetext', '90%');
+  });
+
+  it('renders calm Antigravity-style working & tool indications without blinking orbs', () => {
+    expect(formatElapsedDuration(420, true)).toBe('420ms');
+    expect(formatElapsedDuration(12400)).toBe('12.4s');
+    expect(formatElapsedDuration(271000)).toBe('4m 31s');
+
+    const { container } = render(
+      <div>
+        <TurnItem
+          isStreaming={true}
+          turn={{
+            id: 'turn-ag-1',
+            threadId: 't1',
+            role: 'assistant',
+            content: '',
+            createdAt: Date.now() - 271000,
+            toolCalls: [
+              {
+                id: 'tc-run-1',
+                toolName: 'run_command',
+                summary: 'check all font-size occurrences in src and electron',
+                argsPreview: '{"command":"git grep font-size"}',
+                status: 'running',
+                durationMs: 271000,
+              },
+            ],
+          }}
+        />
+      </div>,
+    );
+
+    expect(container.querySelector('.ag-working-header')).toBeInTheDocument();
+    expect(container.querySelector('.ag-working-label.shimmer-text')).toBeInTheDocument();
+    expect(container.querySelector('.ag-working-timer')).toBeInTheDocument();
+    expect(container.querySelector('.ag-working-chevron')).toBeInTheDocument();
+    expect(container.querySelector('.status-orb')).not.toBeInTheDocument();
+    expect(container.querySelector('.codex-spinner')).not.toBeInTheDocument();
+
+    const stepRow = container.querySelector('.ag-step-row') as HTMLElement;
+    expect(stepRow).toBeInTheDocument();
+    expect(stepRow.querySelector('.ag-step-chevron.chevron-rotator')).toBeInTheDocument();
+    expect(stepRow.querySelector('.ag-step-duration')?.textContent).toBe('4m 31s');
+  });
+
+  it('matches Composer working bar to active AI edit state and filters OpenRouter free/nemotron models', () => {
+    const busyTurn: TurnRecord = {
+      id: 'turn-live-edit',
+      threadId: 't1',
+      role: 'assistant',
+      content: 'Let me inspect first.',
+      createdAt: Date.now() - 8400,
+      liveActivity: 'Editing App.tsx...',
+      toolCalls: [
+        {
+          id: 'tc-read-done',
+          toolName: 'read_range',
+          summary: 'src/App.tsx L1-20',
+          argsPreview: '{}',
+          status: 'ok',
+          filePath: 'src/App.tsx',
+        },
+        {
+          id: 'tc-patch-run',
+          toolName: 'patch_hashline',
+          summary: 'src/App.tsx',
+          argsPreview: '{}',
+          status: 'running',
+          filePath: 'src/App.tsx',
+        },
+      ],
+    };
+
+    const openRouterModels: OllamaModelInfo[] = [
+      {
+        name: 'nvidia/nemotron-3-super-120b-a12b:free',
+        displayName: 'nvidia/nemotron-3-super-120b-a12b:free',
+        provider: 'openrouter',
+        sizeBytes: 0,
+        parameterSize: 'Free',
+        quantizationLevel: 'API',
+        isFree: true,
+        capabilities: { tools: true, thinking: true, vision: false },
+        contextLength: 128000,
+      },
+      {
+        name: 'qwen/qwen3-coder:free',
+        displayName: 'qwen/qwen3-coder:free',
+        provider: 'openrouter',
+        sizeBytes: 0,
+        parameterSize: 'Free',
+        quantizationLevel: 'API',
+        isFree: true,
+        capabilities: { tools: true, thinking: false, vision: false },
+        contextLength: 128000,
+      },
+      {
+        name: 'anthropic/claude-sonnet-4',
+        displayName: 'anthropic/claude-sonnet-4',
+        provider: 'openrouter',
+        sizeBytes: 0,
+        parameterSize: 'Cloud',
+        quantizationLevel: 'API',
+        isFree: false,
+        capabilities: { tools: true, thinking: true, vision: true },
+        contextLength: 200000,
+      },
+    ];
+
+    const { container } = render(
+      <Composer
+        thread={{
+          ...SAMPLE_THREAD,
+          status: 'thinking',
+          mainModel: 'nvidia/nemotron-3-super-120b-a12b:free',
+        }}
+        activeTurn={busyTurn}
+        models={openRouterModels}
+        skills={[]}
+        vram={{ totalMb: 0, freeMb: 0, loadedModels: [] }}
+        latestTelemetry={null}
+        inferenceProvider="openrouter"
+        providerAccountTier="free"
+        showAdvancedDualModel={false}
+        pinFastToCpu={false}
+        activeContextTokens={0}
+        contextBudget={128000}
+        onUpdateThread={vi.fn()}
+        onSendPrompt={vi.fn()}
+        onSteerThread={vi.fn()}
+        onEnqueuePrompt={vi.fn()}
+        onRemoveQueuedPrompt={vi.fn()}
+        onStopThread={vi.fn()}
+        onSlashAction={vi.fn()}
+        onAttachFiles={vi.fn()}
+        onOpenSkills={vi.fn()}
+      />,
+    );
+
+    const composerWorking = container.querySelector('.ag-composer-working');
+    expect(composerWorking).toBeInTheDocument();
+    expect(composerWorking?.textContent).toContain('Editing App.tsx...');
+    expect(container.querySelector('.status-orb')).not.toBeInTheDocument();
+
+    // Open model selector on free OpenRouter tier -> hides paid model by default, shows nemotron free
+    fireEvent.click(screen.getByTitle(/Model:/i));
+    const menu = screen.getByRole('menu', { name: 'Select Model' });
+    expect(within(menu).getByText('nemotron-3-super-120b-a12b:free')).toBeInTheDocument();
+    expect(within(menu).getByText('qwen3-coder:free')).toBeInTheDocument();
+    expect(within(menu).queryByText('claude-sonnet-4')).not.toBeInTheDocument();
+
+    // Toggling Free API shows all models including paid ones
+    fireEvent.click(within(menu).getByRole('button', { name: 'Free API' }));
+    expect(within(menu).getByText('claude-sonnet-4')).toBeInTheDocument();
+  });
+
+  it('refines Titlebar breadcrumb, split editor pill, and avoids duplicate New thread when Sidebar is open', () => {
+    const project = {
+      id: 'p1',
+      name: 'testsmolcode',
+      rootPath: 'C:\\coding Q4 2026\\SmolCode',
+      collapsed: false,
+      createdAt: 1,
+    };
+
+    const { rerender, container } = render(
+      <Titlebar
+        project={project}
+        thread={null}
+        centerView="thread"
+        theme="dark"
+        sidebarOpen={true}
+        terminalOpen={false}
+        miniWindow={false}
+        preferredEditor="vscode"
+        onToggleSidebar={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onToggleMiniWindow={vi.fn()}
+        onNewThread={vi.fn()}
+        onRenameThread={vi.fn()}
+        onOpenInEditor={vi.fn()}
+      />,
+    );
+
+    const toggleSidebar = screen.getByRole('button', { name: 'Toggle sidebar (Ctrl+B)' });
+    expect(toggleSidebar).toHaveAttribute('aria-pressed', 'true');
+    expect(toggleSidebar).not.toHaveAttribute('data-active');
+    expect(screen.queryByRole('button', { name: 'New thread (Ctrl+N)' })).not.toBeInTheDocument();
+    expect(container.querySelector('.ag-titlebar-workspace')).toHaveTextContent('testsmolcode');
+    expect(container.querySelector('.ag-titlebar-title')).toHaveTextContent('New thread');
+    expect(container.querySelector('.ag-split-pill')).toBeInTheDocument();
+
+    rerender(
+      <Titlebar
+        project={project}
+        thread={SAMPLE_THREAD}
+        centerView="thread"
+        theme="dark"
+        sidebarOpen={false}
+        terminalOpen={false}
+        miniWindow={false}
+        preferredEditor="vscode"
+        onToggleSidebar={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onToggleMiniWindow={vi.fn()}
+        onNewThread={vi.fn()}
+        onRenameThread={vi.fn()}
+        onOpenInEditor={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('button', { name: 'New thread (Ctrl+N)' })).toBeInTheDocument();
+    expect(container.querySelector('.ag-titlebar-title')).toHaveTextContent(SAMPLE_THREAD.title);
+  });
+
+  it('opens SmolCode in a lazy New thread draft and only creates the thread on first message send', async () => {
+    const existingProject = {
+      id: 'p1',
+      name: 'SmolCode',
+      rootPath: 'C:\\coding Q4 2026\\SmolCode',
+      collapsed: false,
+      createdAt: 1,
+    };
+    const existingTurn: TurnRecord = {
+      id: 'turn-existing',
+      threadId: 't1',
+      role: 'user',
+      content: 'Existing turn prompt',
+      createdAt: 10,
+    };
+    const createThreadMock = vi.fn(async (input: { projectId: string }) => ({
+      ...SAMPLE_THREAD,
+      id: 'created-t2',
+      projectId: input.projectId,
+      title: 'New thread',
+    }));
+    const sendPromptMock = vi.fn(async () => {});
+    const prevSmolcode = window.smolcode;
+
+    window.smolcode = {
+      getSettings: vi.fn(async () => DEFAULT_APP_SETTINGS),
+      updateSettings: vi.fn(async (patch) => ({ ...DEFAULT_APP_SETTINGS, ...patch })),
+      listProjects: vi.fn(async () => [existingProject]),
+      pickProjectFolder: vi.fn(async () => null),
+      removeProject: vi.fn(async () => {}),
+      setProjectCollapsed: vi.fn(async () => {}),
+      listThreads: vi.fn(async () => [SAMPLE_THREAD]),
+      createThread: createThreadMock,
+      updateThread: vi.fn(async (id, patch) => ({ ...SAMPLE_THREAD, id, ...patch })),
+      deleteThread: vi.fn(async () => {}),
+      listTurns: vi.fn(async (tid) => (tid === 't1' ? [existingTurn] : [])),
+      forkThreadFromTurn: vi.fn(),
+      restoreSnapshot: vi.fn(),
+      compactThread: vi.fn(),
+      sendPrompt: sendPromptMock,
+      steerThread: vi.fn(),
+      enqueuePrompt: vi.fn(),
+      removeQueuedPrompt: vi.fn(),
+      stopThread: vi.fn(),
+      resolveApproval: vi.fn(),
+      approvePlanAndBuild: vi.fn(),
+      answerQuestionPrompt: vi.fn(),
+      listOllamaModels: vi.fn(async () => SAMPLE_MODELS),
+      fetchProviderModels: vi.fn(async () => ({ models: SAMPLE_MODELS, accountTier: null })),
+      getProviderStatuses: vi.fn(async () => []),
+      setProviderApiKey: vi.fn(),
+      clearProviderApiKey: vi.fn(),
+      getVramStatus: vi.fn(async () => ({ totalMb: 8192, freeMb: 4096, loadedModels: [] })),
+      searchSymbolsAndFiles: vi.fn(async () => []),
+      pickAttachmentFiles: vi.fn(async () => []),
+      readWorkspaceFilePreview: vi.fn(),
+      saveGeneratedImageToWorkspace: vi.fn(),
+      copyGeneratedImageToClipboard: vi.fn(),
+      openExternalUrl: vi.fn(),
+      listSkills: vi.fn(async () => []),
+      createSkill: vi.fn(),
+      updateSkill: vi.fn(),
+      deleteSkill: vi.fn(),
+      listAutomations: vi.fn(async () => []),
+      saveAutomation: vi.fn(),
+      deleteAutomation: vi.fn(),
+      runAutomationNow: vi.fn(),
+      listMcpServers: vi.fn(async () => []),
+      saveMcpServer: vi.fn(),
+      deleteMcpServer: vi.fn(),
+      testMcpServer: vi.fn(),
+      scaffoldMcpServer: vi.fn(),
+      restoreDefaultMcpServers: vi.fn(),
+      openInEditor: vi.fn(),
+      toggleMiniWindow: vi.fn(),
+      createTerminalSession: vi.fn(),
+      writeTerminalInput: vi.fn(),
+      resizeTerminalSession: vi.fn(),
+      closeTerminalSession: vi.fn(),
+      onAgentEvent: vi.fn(() => () => {}),
+      onTerminalData: vi.fn(() => () => {}),
+      onTerminalExit: vi.fn(() => () => {}),
+    } as unknown as typeof window.smolcode;
+
+    try {
+      let renderResult!: ReturnType<typeof render>;
+      await act(async () => {
+        renderResult = render(<App />);
+      });
+      const { container } = renderResult;
+
+      // Opens on draft New thread with empty hero even when older threads exist
+      expect(createThreadMock).not.toHaveBeenCalled();
+      expect(container.querySelector('.ag-empty-stage-enter')).toBeInTheDocument();
+      expect(container.querySelector('.ag-titlebar-title')).toHaveTextContent('New thread');
+
+      // Existing thread appears in sidebar without being active
+      const existingRowBtn = screen.getByText('Fix auth token expiry').closest('.codex-thread-row');
+      expect(existingRowBtn).toHaveAttribute('data-active', 'false');
+
+      // Select existing thread -> transitions into ThreadView
+      await act(async () => {
+        fireEvent.click(screen.getByText('Fix auth token expiry'));
+      });
+      expect(container.querySelector('.ag-thread-stage-enter')).toBeInTheDocument();
+
+      // Press Sidebar New thread multiple times -> returns to draft New thread with 0 DB creates
+      const sidebar = screen.getByLabelText('Workspace and thread navigation');
+      const newThreadBtn = within(sidebar).getByRole('button', { name: /New thread Ctrl\+N/i });
+      await act(async () => {
+        fireEvent.click(newThreadBtn);
+        fireEvent.click(newThreadBtn);
+      });
+      expect(createThreadMock).not.toHaveBeenCalled();
+      expect(container.querySelector('.ag-empty-stage-enter')).toBeInTheDocument();
+
+      // Typing & submitting creates the thread once and dispatches sendPrompt to that thread
+      const promptBox = screen.getByLabelText('Prompt composer');
+      await act(async () => {
+        fireEvent.change(promptBox, { target: { value: 'Build auth middleware' } });
+        fireEvent.keyDown(promptBox, { key: 'Enter', shiftKey: false });
+      });
+
+      expect(createThreadMock).toHaveBeenCalledTimes(1);
+      expect(sendPromptMock).toHaveBeenCalledWith({
+        threadId: 'created-t2',
+        content: 'Build auth middleware',
+        chips: [],
+      });
+    } finally {
+      window.smolcode = prevSmolcode;
+    }
+  });
+
+  it('renders subtle answered QuestionCard, ApprovalCard, and redesigned UndoConfirmModal without status-orb', async () => {
+    const onDecision = vi.fn();
+    const { container } = render(
+      <div>
+        <QuestionCard
+          prompt={{
+            id: 'q-answered',
+            question: 'Choose database?',
+            options: [{ label: 'SQLite' }],
+            allowCustom: false,
+            answer: ['SQLite'],
+          }}
+          onSubmitAnswer={vi.fn()}
+        />
+        <ApprovalCard
+          request={{
+            id: 'req-1',
+            threadId: 't1',
+            kind: 'command',
+            title: 'Run shell command',
+            reason: 'Verify build',
+            commandOrPath: 'npm test',
+            cwd: 'C:\\repo',
+          }}
+          onDecision={onDecision}
+        />
+        <UndoConfirmModal
+          threadId="t1"
+          targetTurnId="u-1"
+          onConfirm={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </div>,
+    );
+
+    expect(container.querySelector('.ag-question-card[data-answered="true"]')).toBeInTheDocument();
+    expect(container.querySelector('.ag-approval-card')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Allow once' }));
+    expect(onDecision).toHaveBeenCalledWith('req-1', 'allow-once');
+
+    const modal = screen.getByRole('dialog', { name: 'Undo to this point?' });
+    expect(modal).toHaveClass('ag-undo-modal');
+    expect(modal.querySelector('.status-orb')).not.toBeInTheDocument();
+  });
+
+  it('syncs --composer-dock-height across centered-to-dock transition and keeps ThreadView bottom clearance spacer', async () => {
+    const project = {
+      id: 'p1',
+      name: 'SmolCode',
+      rootPath: 'C:\\coding Q4 2026\\SmolCode',
+      collapsed: false,
+      createdAt: 1,
+    };
+    const { container } = render(
+      <ThreadView
+        project={project}
+        thread={SAMPLE_THREAD}
+        turns={[
+          {
+            id: 'turn-1',
+            threadId: 't1',
+            role: 'assistant',
+            content: 'Finished step.',
+            thinking: 'Reasoning step',
+            createdAt: 10,
+          },
+        ]}
+        approvals={[]}
+        onQuickPrompt={vi.fn()}
+        onOpenProject={vi.fn()}
+        onResolveApproval={vi.fn()}
+        onRestoreSnapshot={vi.fn()}
+        onForkTurn={vi.fn()}
+        onApprovePlan={vi.fn()}
+        onAnswerQuestion={vi.fn()}
+        onEditUserPrompt={vi.fn()}
+      />,
+    );
+
+    const spacer = container.querySelector('.thread-dock-spacer') as HTMLElement | null;
+    expect(spacer).toBeInTheDocument();
+    expect(spacer?.style.height).toContain('--composer-dock-height');
+    const scroller = spacer?.closest('[style*="overflow-y"]') as HTMLElement | null;
+    expect(scroller?.style.overflowAnchor).toBe('none');
   });
 });

@@ -16,9 +16,9 @@ import { AutomationsView } from './components/Views/AutomationsView';
 import { McpView } from './components/Views/McpView';
 import { SettingsView } from './components/Views/SettingsView';
 import { SkillsView } from './components/Views/SkillsView';
-import type { ApprovalRequest, ThreadRecord } from './shared/types';
+import type { ApprovalRequest, ComposerChip, ThreadRecord } from './shared/types';
 import { useAgentStream } from './state/useAgentStream';
-import { useWorkspaceStore } from './state/useWorkspaceStore';
+import { isDraftThreadId, useWorkspaceStore } from './state/useWorkspaceStore';
 import { playCompletionChime } from './utils/audio-notify';
 
 export function App() {
@@ -33,6 +33,7 @@ export function App() {
     null,
   );
   const [composerRevision, setComposerRevision] = useState(0);
+  const [dockSettling, setDockSettling] = useState(false);
   const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
   const [undoTargetTurnId, setUndoTargetTurnId] = useState<string | null>(null);
   const [swarmOpen, setSwarmOpen] = useState(false);
@@ -143,7 +144,9 @@ export function App() {
       } else if (key === 'n') {
         e.preventDefault();
         if (ws.activeProject) {
-          void ws.createThread(ws.activeProject.id);
+          ws.startNewThread(ws.activeProject.id);
+        } else {
+          void ws.pickAndOpenProject();
         }
       } else if (key === ',') {
         e.preventDefault();
@@ -179,13 +182,20 @@ export function App() {
     };
   }, [draggingPane, ws]);
 
+  const isEmptyActiveThread = Boolean(
+    ws.activeProject && ws.activeThread && stream.turns.length === 0,
+  );
+
   // Keep --composer-dock-height synced with floating Composer size for scroll-under clearance
   useEffect(() => {
     const stageEl = stageRef.current;
     const dockEl = composerDockRef.current;
     if (!stageEl) return;
     if (!dockEl) {
-      stageEl.style.setProperty('--composer-dock-height', '0px');
+      stageEl.style.setProperty(
+        '--composer-dock-height',
+        ws.centerView === 'thread' && ws.activeThread && !isEmptyActiveThread ? '136px' : '0px',
+      );
       return;
     }
     const syncDockHeight = () => {
@@ -199,12 +209,48 @@ export function App() {
     const ro = new ResizeObserver(syncDockHeight);
     ro.observe(dockEl);
     return () => ro.disconnect();
-  }, [ws.activeThread?.id, ws.centerView]);
+  }, [
+    ws.activeThread,
+    ws.activeProject?.id,
+    ws.centerView,
+    isEmptyActiveThread,
+    composerRevision,
+  ]);
+
+  useEffect(() => {
+    if (!dockSettling) return;
+    const timer = setTimeout(() => setDockSettling(false), 380);
+    return () => clearTimeout(timer);
+  }, [dockSettling]);
+
+  const sendPromptFromActiveContext = async (
+    content: string,
+    chips?: ComposerChip[],
+  ) => {
+    if (!window.smolcode) return;
+    const isEmptyTransition = stream.turns.length === 0;
+    if (isEmptyTransition) {
+      setDockSettling(true);
+    }
+    const targetId = ws.activeThreadId
+      ? ws.activeThreadId
+      : (await ws.materializeDraftThread())?.id ?? null;
+    if (!targetId) {
+      setDockSettling(false);
+      return;
+    }
+    await window.smolcode.sendPrompt({
+      threadId: targetId,
+      content,
+      chips,
+    });
+  };
 
   const handleSlashAction = async (cmdName: string) => {
     const th = ws.activeThread;
     if (cmdName === 'new') {
-      if (ws.activeProject) await ws.createThread(ws.activeProject.id);
+      if (ws.activeProject) ws.startNewThread(ws.activeProject.id);
+      else void ws.pickAndOpenProject();
       return;
     }
     if (cmdName === 'skills') {
@@ -224,6 +270,7 @@ export function App() {
       return;
     }
     if (cmdName === 'compact') {
+      if (isDraftThreadId(th.id)) return;
       await window.smolcode.compactThread(th.id);
       const reloaded = await window.smolcode.listTurns(th.id);
       stream.setTurns(reloaded);
@@ -231,11 +278,9 @@ export function App() {
       return;
     }
     if (cmdName === 'init') {
-      await window.smolcode.sendPrompt({
-        threadId: th.id,
-        content:
-          'Analyze this repository structure, test/build scripts, and conventions, then create or update AGENTS.md at the project root.',
-      });
+      await sendPromptFromActiveContext(
+        'Analyze this repository structure, test/build scripts, and conventions, then create or update AGENTS.md at the project root.',
+      );
     }
   };
 
@@ -246,7 +291,8 @@ export function App() {
       group: 'Workspace',
       shortcut: 'Ctrl+N',
       run: () => {
-        if (ws.activeProject) void ws.createThread(ws.activeProject.id);
+        if (ws.activeProject) ws.startNewThread(ws.activeProject.id);
+        else void ws.pickAndOpenProject();
       },
     },
     {
@@ -356,11 +402,13 @@ export function App() {
         }
         onToggleMiniWindow={() => void ws.toggleMiniMode()}
         onNewThread={() => {
-          if (ws.activeProject) void ws.createThread(ws.activeProject.id);
+          if (ws.activeProject) ws.startNewThread(ws.activeProject.id);
           else void ws.pickAndOpenProject();
         }}
         onRenameThread={(title) => {
-          if (ws.activeThread) void ws.updateThread(ws.activeThread.id, { title });
+          if (ws.activeThread && !isDraftThreadId(ws.activeThread.id)) {
+            void ws.updateThread(ws.activeThread.id, { title });
+          }
         }}
         onOpenInEditor={(editor, persistPreference) => {
           if (!activeWorkdir) return;
@@ -388,7 +436,7 @@ export function App() {
               automationsCount={ws.automations.length}
               onNewThread={(pid) => {
                 const target = pid ?? ws.activeProject?.id;
-                if (target) void ws.createThread(target);
+                if (target) ws.startNewThread(target);
                 else void ws.pickAndOpenProject();
               }}
               onAddProject={() => void ws.pickAndOpenProject()}
@@ -423,7 +471,13 @@ export function App() {
         )}
 
         <main className="center-column">
-          {ws.centerView === 'skills' ? (
+          {ws.centerView !== 'thread' ? (
+            <div
+              key={ws.centerView}
+              className="ag-view-enter"
+              style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+            >
+              {ws.centerView === 'skills' ? (
             <SkillsView
               project={ws.activeProject}
               skills={ws.skills}
@@ -578,6 +632,7 @@ export function App() {
               onChangeTab={ws.setSettingsTab}
               settings={ws.settings}
               models={ws.models}
+              providerAccountTier={ws.providerAccountTier}
               providerStatuses={ws.providerStatuses}
               modelCatalogError={ws.modelCatalogError}
               loadingModels={ws.loadingModels}
@@ -605,11 +660,10 @@ export function App() {
               }}
               onDelete={(tid) => void ws.deleteThread(tid)}
             />
+              ) : null}
+            </div>
           ) : (
             (() => {
-              const isEmptyActiveThread = Boolean(
-                ws.activeProject && ws.activeThread && stream.turns.length === 0,
-              );
               const activeModelMeta = ws.models.find(
                 (m) => m.name === ws.activeThread?.mainModel,
               );
@@ -621,17 +675,29 @@ export function App() {
                   : latestTelemetry?.contextBudget) ??
                 activeModelMeta?.contextLength ??
                 16384;
+              const lastTurn = stream.turns[stream.turns.length - 1];
+              const isThreadBusy =
+                ws.activeThread?.status === 'scouting' ||
+                ws.activeThread?.status === 'thinking' ||
+                ws.activeThread?.status === 'verifying' ||
+                ws.activeThread?.status === 'queued' ||
+                ws.activeThread?.status === 'awaiting_input';
+              const activeAssistantTurn =
+                isThreadBusy && lastTurn?.role === 'assistant' ? lastTurn : null;
               const composerEl = ws.activeThread && (
                 <Composer
-                  key={`${ws.activeThread.id}:${composerRevision}`}
+                  key={`${isEmptyActiveThread ? `empty:${ws.activeProject?.id ?? 'none'}` : ws.activeThread.id}:${composerRevision}`}
                   dockRef={composerDockRef}
                   centered={isEmptyActiveThread}
+                  dockSettling={dockSettling}
                   thread={ws.activeThread}
+                  activeTurn={activeAssistantTurn}
                   models={ws.models}
                   skills={ws.skills}
                   vram={ws.vram}
                   latestTelemetry={latestTelemetry}
                   inferenceProvider={ws.settings.inferenceProvider ?? 'local'}
+                  providerAccountTier={ws.providerAccountTier}
                   toolSystem={ws.settings.toolSystem ?? 'smolcode'}
                   modelCatalogError={ws.modelCatalogError}
                   showAdvancedDualModel={ws.settings.showAdvancedDualModel}
@@ -648,11 +714,7 @@ export function App() {
                   }}
                   onUpdateThread={(patch) => void ws.updateThread(ws.activeThread!.id, patch)}
                   onSendPrompt={(content, chips) =>
-                    void window.smolcode.sendPrompt({
-                      threadId: ws.activeThread!.id,
-                      content,
-                      chips,
-                    })
+                    void sendPromptFromActiveContext(content, chips)
                   }
                   onSteerThread={(content, chips) =>
                     void window.smolcode.steerThread({
@@ -702,18 +764,16 @@ export function App() {
                   {isEmptyActiveThread ? (
                     <>
                       <div className="ag-stage-gradient" aria-hidden="true" />
-                      <div className="ag-empty-center-stack">
+                      <div
+                        key={`empty:${ws.activeProject?.id ?? 'none'}`}
+                        className="ag-empty-center-stack ag-empty-stage-enter"
+                      >
                         <NewThreadHero
                           embedAboveComposer
                           project={ws.activeProject}
                           thread={ws.activeThread}
                           onQuickPrompt={(prompt) => {
-                            if (ws.activeThread) {
-                              void window.smolcode.sendPrompt({
-                                threadId: ws.activeThread.id,
-                                content: prompt,
-                              });
-                            }
+                            void sendPromptFromActiveContext(prompt);
                           }}
                           onOpenProject={() => void ws.pickAndOpenProject()}
                         />
@@ -722,35 +782,35 @@ export function App() {
                     </>
                   ) : (
                     <>
-                      <ThreadView
-                        project={ws.activeProject}
-                        thread={ws.activeThread}
-                        turns={stream.turns}
-                        approvals={stream.pendingApprovals}
-                        inferenceProvider={ws.settings.inferenceProvider ?? 'local'}
-                        toolSystem={ws.settings.toolSystem ?? 'auto'}
-                        hybridRouting={ws.settings.hybridRouting}
-                        skillsCount={ws.skills.length}
-                        mcpCount={ws.mcpServers.filter((s) => s.enabled).length}
-                        onOpenModelSettings={() => {
-                          ws.setSettingsTab('models');
-                          ws.setCenterView('settings');
-                        }}
-                        onToggleInteractionMode={() => {
-                          if (!ws.activeThread) return;
-                          void ws.updateThread(ws.activeThread.id, {
-                            interactionMode:
-                              ws.activeThread.interactionMode === 'plan' ? 'build' : 'plan',
-                          });
-                        }}
-                        onQuickPrompt={(prompt) => {
-                          if (ws.activeThread) {
-                            void window.smolcode.sendPrompt({
-                              threadId: ws.activeThread.id,
-                              content: prompt,
+                      <div
+                        key={`thread:${ws.activeThreadId ?? 'no-project'}`}
+                        className="ag-thread-stage-enter"
+                        style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}
+                      >
+                        <ThreadView
+                          project={ws.activeProject}
+                          thread={ws.activeThread}
+                          turns={stream.turns}
+                          approvals={stream.pendingApprovals}
+                          inferenceProvider={ws.settings.inferenceProvider ?? 'local'}
+                          toolSystem={ws.settings.toolSystem ?? 'auto'}
+                          hybridRouting={ws.settings.hybridRouting}
+                          skillsCount={ws.skills.length}
+                          mcpCount={ws.mcpServers.filter((s) => s.enabled).length}
+                          onOpenModelSettings={() => {
+                            ws.setSettingsTab('models');
+                            ws.setCenterView('settings');
+                          }}
+                          onToggleInteractionMode={() => {
+                            if (!ws.activeThread) return;
+                            void ws.updateThread(ws.activeThread.id, {
+                              interactionMode:
+                                ws.activeThread.interactionMode === 'plan' ? 'build' : 'plan',
                             });
-                          }
-                        }}
+                          }}
+                          onQuickPrompt={(prompt) => {
+                            void sendPromptFromActiveContext(prompt);
+                          }}
                         onOpenProject={() => void ws.pickAndOpenProject()}
                         onResolveApproval={(reqId, decision) => {
                           stream.clearApproval(reqId);
@@ -861,6 +921,7 @@ export function App() {
                           setSwarmOpen(true);
                         }}
                       />
+                      </div>
                       {composerEl}
                     </>
                   )}
@@ -883,6 +944,7 @@ export function App() {
                 threadId={ws.activeThreadId}
                 height={ws.terminalHeight}
                 theme={ws.resolvedTheme}
+                fontSizeScale={ws.settings.fontSize}
                 defaultShell={ws.settings.defaultShell}
                 onSendSelectionToComposer={(snippet) => {
                   if (!ws.activeThread) return;
@@ -942,7 +1004,7 @@ export function App() {
             bottom: 18,
             right: 20,
             padding: '8px 14px',
-            fontSize: 12.5,
+            fontSize: 'calc(12.5px * var(--text-scale, 1))',
             zIndex: 'var(--z-tooltip)',
           }}
         >

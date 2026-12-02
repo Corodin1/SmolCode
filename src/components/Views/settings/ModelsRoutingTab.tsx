@@ -139,6 +139,7 @@ interface ModelsRoutingTabProps {
   draft: AppSettings;
   setDraft: React.Dispatch<React.SetStateAction<AppSettings>>;
   models: OllamaModelInfo[];
+  providerAccountTier?: 'free' | 'paid' | null;
   providerStatuses: ProviderKeyStatus[];
   modelCatalogError: string | null;
   loadingModels: boolean;
@@ -159,6 +160,7 @@ export function ModelsRoutingTab({
   draft,
   setDraft,
   models,
+  providerAccountTier = null,
   providerStatuses,
   modelCatalogError,
   loadingModels,
@@ -186,6 +188,8 @@ export function ModelsRoutingTab({
   const [showApiKey, setShowApiKey] = useState(false);
   const [savingApiKey, setSavingApiKey] = useState(false);
   const [customModelDraft, setCustomModelDraft] = useState('');
+  const [modelSearch, setModelSearch] = useState('');
+  const [freeFilterOverride, setFreeFilterOverride] = useState<boolean | null>(null);
 
   const activeProvider: InferenceProvider = draft.inferenceProvider ?? 'local';
   const activeToolSystem: ToolSystemMode = draft.toolSystem ?? 'auto';
@@ -266,7 +270,7 @@ export function ModelsRoutingTab({
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Models &amp; Inference</h2>
+        <h2 style={{ margin: 0, fontSize: 'calc(15px * var(--text-scale, 1))', fontWeight: 600 }}>Models &amp; Inference</h2>
         <button
           type="button"
           className="pressable hover-surface"
@@ -281,7 +285,7 @@ export function ModelsRoutingTab({
             display: 'inline-flex',
             alignItems: 'center',
             gap: 5,
-            fontSize: 12,
+            fontSize: 'calc(12px * var(--text-scale, 1))',
           }}
         >
           <RefreshCw
@@ -295,7 +299,7 @@ export function ModelsRoutingTab({
 
       {/* Inference Provider Switcher */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <span style={{ fontSize: 12.5, fontWeight: 500 }}>Inference Provider</span>
+        <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Inference Provider</span>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
           {PROVIDER_CARDS.map((card) => {
             const active = activeProvider === card.id;
@@ -327,7 +331,7 @@ export function ModelsRoutingTab({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 'calc(12px * var(--text-scale, 1))', fontWeight: 600 }}>
                     {isCardLocal ? (
                       <Cpu size={13} aria-hidden="true" />
                     ) : (
@@ -348,7 +352,7 @@ export function ModelsRoutingTab({
                     />
                   )}
                 </div>
-                <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                <span style={{ fontSize: 'calc(10.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
                   {card.subtitle}
                 </span>
               </button>
@@ -359,7 +363,7 @@ export function ModelsRoutingTab({
 
       {/* Provider-Specific Configuration */}
       {isOllama ? (
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
           <span style={{ fontWeight: 500 }}>Ollama Base URL</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -386,7 +390,7 @@ export function ModelsRoutingTab({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -395,7 +399,7 @@ export function ModelsRoutingTab({
           </div>
         </label>
       ) : isLocalServer && localPreset ? (
-        <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
           <span style={{ fontWeight: 500 }}>{activeProviderCard.label} Base URL</span>
           <div style={{ display: 'flex', gap: 8 }}>
             <input
@@ -428,7 +432,7 @@ export function ModelsRoutingTab({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -449,7 +453,7 @@ export function ModelsRoutingTab({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600 }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'calc(13px * var(--text-scale, 1))', fontWeight: 600 }}>
               <KeyRound size={13.5} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
               <span>{activeProviderCard.label} API Key</span>
             </span>
@@ -457,7 +461,7 @@ export function ModelsRoutingTab({
               className="codex-pill blur-swap"
               style={{
                 height: 22,
-                fontSize: 11,
+                fontSize: 'calc(11px * var(--text-scale, 1))',
                 borderColor: modelCatalogError
                   ? 'var(--accent-red)'
                   : cloudStatus?.hasKey
@@ -509,7 +513,7 @@ export function ModelsRoutingTab({
                   borderRadius: 8,
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-canvas)',
-                  fontSize: 12.5,
+                  fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 }}
               />
               <button
@@ -547,7 +551,7 @@ export function ModelsRoutingTab({
                 border: 'none',
                 background: 'var(--accent-primary)',
                 color: 'var(--accent-primary-fg)',
-                fontSize: 12.5,
+                fontSize: 'calc(12.5px * var(--text-scale, 1))',
                 fontWeight: 500,
               }}
             >
@@ -567,7 +571,7 @@ export function ModelsRoutingTab({
                   border: '1px solid var(--border-default)',
                   background: 'var(--bg-surface)',
                   color: 'var(--text-secondary)',
-                  fontSize: 12,
+                  fontSize: 'calc(12px * var(--text-scale, 1))',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 5,
@@ -580,15 +584,15 @@ export function ModelsRoutingTab({
           </div>
 
           {modelCatalogError && (
-            <div style={{ fontSize: 11.5, color: 'var(--accent-red)' }}>{modelCatalogError}</div>
+            <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--accent-red)' }}>{modelCatalogError}</div>
           )}
 
-          <details style={{ fontSize: 12 }}>
+          <details style={{ fontSize: 'calc(12px * var(--text-scale, 1))' }}>
             <summary style={{ cursor: 'pointer', color: 'var(--text-secondary)', fontWeight: 500 }}>
               Advanced endpoint &amp; custom model ID
             </summary>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'calc(12px * var(--text-scale, 1))' }}>
                 <span>Custom Base URL (optional proxy / gateway)</span>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
@@ -621,14 +625,14 @@ export function ModelsRoutingTab({
                       borderRadius: 7,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                     }}
                   >
                     Apply
                   </button>
                 </div>
               </label>
-              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'calc(12px * var(--text-scale, 1))' }}>
                 <span>Custom Model ID override (optional)</span>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
@@ -661,7 +665,7 @@ export function ModelsRoutingTab({
                       borderRadius: 7,
                       border: '1px solid var(--border-default)',
                       background: 'var(--bg-surface)',
-                      fontSize: 12,
+                      fontSize: 'calc(12px * var(--text-scale, 1))',
                     }}
                   >
                     Use ID
@@ -673,9 +677,61 @@ export function ModelsRoutingTab({
         </div>
       )}
 
-      <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
-        <span style={{ fontWeight: 500 }}>Default Model ({activeProviderCard.label})</span>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <label
+            htmlFor="settings-default-model-select"
+            style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}
+          >
+            Default Model ({activeProviderCard.label})
+          </label>
+          {models.some((m) => m.isFree) && (
+            <button
+              type="button"
+              className="pressable codex-pill"
+              aria-pressed={freeFilterOverride ?? providerAccountTier === 'free'}
+              onClick={() =>
+                setFreeFilterOverride(!(freeFilterOverride ?? providerAccountTier === 'free'))
+              }
+              style={{
+                height: 22,
+                padding: '0 8px',
+                fontSize: 'calc(10.5px * var(--text-scale, 1))',
+                borderColor:
+                  (freeFilterOverride ?? providerAccountTier === 'free')
+                    ? 'var(--accent-green)'
+                    : 'var(--border-subtle)',
+                color:
+                  (freeFilterOverride ?? providerAccountTier === 'free')
+                    ? 'var(--accent-green)'
+                    : 'var(--text-muted)',
+              }}
+            >
+              {providerAccountTier === 'free'
+                ? 'Free API · Free models'
+                : 'Free models only'}
+            </button>
+          )}
+        </div>
+        {(models.length > 20 || activeProvider === 'openrouter') && (
+          <input
+            type="search"
+            value={modelSearch}
+            onChange={(e) => setModelSearch(e.target.value)}
+            placeholder="Filter models (e.g. nemotron, qwen, :free)"
+            aria-label="Filter default models"
+            style={{
+              height: 30,
+              padding: '0 9px',
+              borderRadius: 7,
+              border: '1px solid var(--border-subtle)',
+              background: 'var(--bg-canvas)',
+              fontSize: 'calc(12px * var(--text-scale, 1))',
+            }}
+          />
+        )}
         <select
+          id="settings-default-model-select"
           value={selectedDefaultModel}
           onChange={(e) => void selectDefaultModelForProvider(e.target.value)}
           style={{
@@ -686,25 +742,46 @@ export function ModelsRoutingTab({
             background: 'var(--bg-elevated)',
           }}
         >
-          {models.length === 0 && !selectedDefaultModel && (
-            <option value="">{isCloud ? 'Save API key to load models' : 'No models detected'}</option>
-          )}
-          {models.map((m) => (
-            <option key={m.name} value={m.name}>
-              {m.name} ({m.parameterSize})
-            </option>
-          ))}
-          {selectedDefaultModel && !models.some((m) => m.name === selectedDefaultModel) && (
-            <option value={selectedDefaultModel}>{selectedDefaultModel}</option>
-          )}
+          {(() => {
+            const hasFree = models.some((m) => m.isFree);
+            const freeOnly = hasFree && (freeFilterOverride ?? providerAccountTier === 'free');
+            const q = modelSearch.trim().toLowerCase();
+            const filtered = models.filter((m) => {
+              if (freeOnly && !m.isFree) return false;
+              if (q) {
+                return (
+                  m.name.toLowerCase().includes(q) ||
+                  (m.displayName?.toLowerCase().includes(q) ?? false)
+                );
+              }
+              return true;
+            });
+            return (
+              <>
+                {models.length === 0 && !selectedDefaultModel && (
+                  <option value="">
+                    {isCloud ? 'Save API key to load models' : 'No models detected'}
+                  </option>
+                )}
+                {filtered.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.name} ({m.parameterSize})
+                  </option>
+                ))}
+                {selectedDefaultModel && !filtered.some((m) => m.name === selectedDefaultModel) && (
+                  <option value={selectedDefaultModel}>{selectedDefaultModel}</option>
+                )}
+              </>
+            );
+          })()}
         </select>
-      </label>
+      </div>
 
       {/* Tool Call System Switcher */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ fontSize: 12.5, fontWeight: 500 }}>Tool Call System</span>
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Tool Call System</span>
+          <span style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
             Choose how the agent invokes workspace reads, edits, and shell commands.
           </span>
         </div>
@@ -732,7 +809,7 @@ export function ModelsRoutingTab({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'calc(12px * var(--text-scale, 1))', fontWeight: 600 }}>
                     {card.id === 'codemode' ? (
                       <Code2 size={13.5} style={{ color: 'var(--accent-green)' }} aria-hidden="true" />
                     ) : card.id === 'auto' ? (
@@ -742,11 +819,11 @@ export function ModelsRoutingTab({
                     )}
                     <span>{card.title}</span>
                   </span>
-                  <span className="codex-pill" style={{ height: 20, padding: '0 7px', fontSize: 10 }}>
+                  <span className="codex-pill" style={{ height: 20, padding: '0 7px', fontSize: 'calc(10px * var(--text-scale, 1))' }}>
                     {card.badge}
                   </span>
                 </div>
-                <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.4 }}>
+                <span style={{ fontSize: 'calc(11px * var(--text-scale, 1))', color: 'var(--text-muted)', lineHeight: 1.4 }}>
                   {card.description}
                 </span>
               </button>
@@ -767,8 +844,8 @@ export function ModelsRoutingTab({
           gap: 10,
         }}
       >
-        <div style={{ fontSize: 13, fontWeight: 600 }}>Efficiency &amp; Hybrid Role Routing</div>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+        <div style={{ fontSize: 'calc(13px * var(--text-scale, 1))', fontWeight: 600 }}>Efficiency &amp; Hybrid Role Routing</div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
           <input
             type="checkbox"
             checked={draft.adaptiveNumCtx !== false}
@@ -776,7 +853,7 @@ export function ModelsRoutingTab({
           />
           <span>Adaptive num_ctx &amp; VRAM Spill Guard (prevents slow CPU layer offload)</span>
         </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
           <input
             type="checkbox"
             checked={draft.useDiagnosticDaemon !== false}
@@ -784,7 +861,7 @@ export function ModelsRoutingTab({
           />
           <span>Persistent TypeScript Diagnostic Daemon (instant post-edit type checks)</span>
         </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
           <input
             type="checkbox"
             checked={Boolean(draft.useWorktreeIsolation)}
@@ -792,7 +869,7 @@ export function ModelsRoutingTab({
           />
           <span>Isolate worker subagents in temporary Git worktrees</span>
         </label>
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
           <input
             type="checkbox"
             checked={hybrid.enabled}
@@ -820,7 +897,7 @@ export function ModelsRoutingTab({
                   gap: 5,
                 }}
               >
-                <span style={{ fontSize: 11.5, fontWeight: 600, textTransform: 'capitalize' }}>
+                <span style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', fontWeight: 600, textTransform: 'capitalize' }}>
                   {role} Role
                 </span>
                 <select
@@ -834,7 +911,7 @@ export function ModelsRoutingTab({
                     borderRadius: 6,
                     border: '1px solid var(--border-default)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 11.5,
+                    fontSize: 'calc(11.5px * var(--text-scale, 1))',
                   }}
                 >
                   {PROVIDER_CARDS.map((p) => (
@@ -854,7 +931,7 @@ export function ModelsRoutingTab({
                     borderRadius: 6,
                     border: '1px solid var(--border-default)',
                     background: 'var(--bg-elevated)',
-                    fontSize: 11.5,
+                    fontSize: 'calc(11.5px * var(--text-scale, 1))',
                   }}
                 />
               </div>
@@ -874,7 +951,7 @@ export function ModelsRoutingTab({
           gap: 8,
         }}
       >
-        <span style={{ fontSize: 12.5, fontWeight: 500 }}>Default Reasoning Effort</span>
+        <span style={{ fontSize: 'calc(12.5px * var(--text-scale, 1))', fontWeight: 500 }}>Default Reasoning Effort</span>
         <EffortSlider
           variant="inline"
           value={draft.defaultEffort}
@@ -894,7 +971,7 @@ export function ModelsRoutingTab({
             gap: 12,
           }}
         >
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={draft.showAdvancedDualModel}
@@ -905,7 +982,7 @@ export function ModelsRoutingTab({
             </span>
           </label>
 
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Fast Helper Model (Titles &amp; Scout)</span>
             <select
               value={draft.defaultFastModel}
@@ -926,7 +1003,7 @@ export function ModelsRoutingTab({
             </select>
           </label>
 
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>VRAM Scheduler Strategy</span>
             <select
               value={draft.vramScheduleMode}
@@ -947,7 +1024,7 @@ export function ModelsRoutingTab({
             </select>
           </label>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'calc(12.5px * var(--text-scale, 1))', cursor: 'pointer' }}>
             <input
               type="checkbox"
               checked={draft.pinFastToCpu}
@@ -956,7 +1033,7 @@ export function ModelsRoutingTab({
             <span>Force Fast Model onto CPU (`num_gpu: 0`) when distinct from Primary</span>
           </label>
 
-          <div className="mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+          <div className="mono" style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: 'var(--text-muted)' }}>
             VRAM: {vram.totalMb > 0 ? `${vram.freeMb} / ${vram.totalMb} MiB free` : 'Probe unavailable'}
           </div>
         </div>
@@ -977,7 +1054,7 @@ export function ModelsRoutingTab({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <Wand2 size={14} style={{ color: 'var(--accent-brand)' }} aria-hidden="true" />
-            <span style={{ fontSize: 13.5, fontWeight: 600 }}>Local Image Generation</span>
+            <span style={{ fontSize: 'calc(13.5px * var(--text-scale, 1))', fontWeight: 600 }}>Local Image Generation</span>
           </div>
           <button
             type="button"
@@ -990,7 +1067,7 @@ export function ModelsRoutingTab({
               borderRadius: 7,
               border: '1px solid var(--border-default)',
               background: 'var(--bg-elevated)',
-              fontSize: 11.5,
+              fontSize: 'calc(11.5px * var(--text-scale, 1))',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 5,
@@ -1003,19 +1080,19 @@ export function ModelsRoutingTab({
 
         {imageBackends && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            <span className="codex-pill" data-highlighted={Boolean(imageBackends.sdCppPath)} style={{ height: 24, fontSize: 11 }}>
+            <span className="codex-pill" data-highlighted={Boolean(imageBackends.sdCppPath)} style={{ height: 24, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               {imageBackends.sdCppBundled ? 'Bundled Engine: sd-cli (ready)' : `sd.cpp: ${imageBackends.sdCppPath ? 'found' : 'not found'}`}
             </span>
-            <span className="codex-pill" data-highlighted={imageBackends.localModelFiles.length > 0 || Boolean(draft.sdCppModelPath)} style={{ height: 24, fontSize: 11 }}>
+            <span className="codex-pill" data-highlighted={imageBackends.localModelFiles.length > 0 || Boolean(draft.sdCppModelPath)} style={{ height: 24, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               Local Models: {imageBackends.localModelFiles.length}
             </span>
-            <span className="codex-pill" data-highlighted={imageBackends.ollamaImageModels.length > 0} style={{ height: 24, fontSize: 11 }}>
+            <span className="codex-pill" data-highlighted={imageBackends.ollamaImageModels.length > 0} style={{ height: 24, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               Ollama Image: {imageBackends.ollamaImageModels.length > 0 ? imageBackends.ollamaImageModels.join(', ') : 'none pulled'}
             </span>
-            <span className="codex-pill" data-highlighted={imageBackends.comfyUiUp} style={{ height: 24, fontSize: 11 }}>
+            <span className="codex-pill" data-highlighted={imageBackends.comfyUiUp} style={{ height: 24, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               ComfyUI: {imageBackends.comfyUiUp ? 'online' : 'offline'}
             </span>
-            <span className="codex-pill" data-highlighted={imageBackends.a1111Up} style={{ height: 24, fontSize: 11 }}>
+            <span className="codex-pill" data-highlighted={imageBackends.a1111Up} style={{ height: 24, fontSize: 'calc(11px * var(--text-scale, 1))' }}>
               A1111: {imageBackends.a1111Up ? 'online' : 'offline'}
             </span>
           </div>
@@ -1045,7 +1122,7 @@ export function ModelsRoutingTab({
         </div>
 
         {downloadProgress && (
-          <div style={{ fontSize: 11.5, color: downloadProgress.status === 'error' ? 'var(--accent-red)' : 'var(--text-secondary)' }}>
+          <div style={{ fontSize: 'calc(11.5px * var(--text-scale, 1))', color: downloadProgress.status === 'error' ? 'var(--accent-red)' : 'var(--text-secondary)' }}>
             {downloadProgress.status === 'downloading'
               ? `Downloading ${downloadProgress.fileName}: ${(downloadProgress.receivedBytes / 1_048_576).toFixed(1)} MB`
               : downloadProgress.status === 'done'
@@ -1055,7 +1132,7 @@ export function ModelsRoutingTab({
         )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Backend Provider</span>
             <select
               value={draft.imageGenProvider}
@@ -1069,7 +1146,7 @@ export function ModelsRoutingTab({
               <option value="a1111">Automatic1111 / Forge API</option>
             </select>
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Default Image Size</span>
             <select
               value={draft.imageGenDefaultSize}
@@ -1086,7 +1163,7 @@ export function ModelsRoutingTab({
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Ollama Image Model</span>
             <input
               type="text"
@@ -1096,7 +1173,7 @@ export function ModelsRoutingTab({
               style={{ height: 32, padding: '0 9px', borderRadius: 8, border: '1px solid var(--border-default)', background: 'var(--bg-canvas)' }}
             />
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Local Server URL (ComfyUI / A1111)</span>
             <input
               type="url"
@@ -1109,7 +1186,7 @@ export function ModelsRoutingTab({
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>sd-cli Executable Override</span>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
@@ -1137,7 +1214,7 @@ export function ModelsRoutingTab({
               </button>
             </div>
           </label>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 'calc(12.5px * var(--text-scale, 1))' }}>
             <span style={{ fontWeight: 500 }}>Local Model / Checkpoint Path</span>
             <div style={{ display: 'flex', gap: 6 }}>
               <input
