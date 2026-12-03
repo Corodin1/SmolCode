@@ -1,5 +1,6 @@
-import { ArrowUpRight, Bot, CheckCircle2, GitBranch, Network, XCircle } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, GitBranch, XCircle } from 'lucide-react';
 import type { SwarmSession } from '../../shared/types';
+import { SwarmBeeIcon } from './SwarmBeeIcon';
 
 interface SwarmSummaryCardProps {
   swarm: SwarmSession;
@@ -20,41 +21,27 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
   const lastMsg = swarm.messages[swarm.messages.length - 1];
 
   return (
-    <div className="swarm-summary-card">
+    <div className="swarm-summary-card" data-active={workingCount > 0 ? 'true' : 'false'}>
       <div className="swarm-summary-head">
         <div className="swarm-summary-title-wrap">
-          <span className="swarm-summary-icon">
-            <Network size={14} aria-hidden="true" />
+          <span className="swarm-summary-icon" data-active={workingCount > 0 ? 'true' : 'false'}>
+            <SwarmBeeIcon size={14} active={workingCount > 0} />
           </span>
           <div style={{ minWidth: 0 }}>
             <div className="swarm-summary-title">
               <span>{swarm.plan?.goalTitle || swarm.title}</span>
               <span
-                className="codex-pill mono"
-                style={{
-                  height: 19,
-                  fontSize: 'calc(10px * var(--text-scale, 1))',
-                  padding: '0 6px',
-                  borderColor:
-                    workingCount > 0
-                      ? 'color-mix(in srgb, var(--accent-brand) 42%, var(--border-subtle))'
-                      : 'var(--border-subtle)',
-                  color: workingCount > 0 ? 'var(--accent-brand)' : 'var(--text-secondary)',
-                }}
+                className="ag-panel-count mono tabular-nums"
+                style={
+                  workingCount > 0
+                    ? { color: 'var(--accent-brand)', background: 'var(--accent-brand-soft)' }
+                    : undefined
+                }
               >
                 {workingCount > 0 ? `${workingCount} active` : `${doneCount}/${swarm.workers.length} done`}
               </span>
               {pendingMerges > 0 && (
-                <span
-                  className="codex-pill mono"
-                  style={{
-                    height: 19,
-                    fontSize: 'calc(10px * var(--text-scale, 1))',
-                    padding: '0 6px',
-                    borderColor: 'color-mix(in srgb, var(--accent-amber) 45%, var(--border-subtle))',
-                    color: 'var(--accent-amber)',
-                  }}
-                >
+                <span className="codex-pill mono swarm-diff-ready-pill">
                   <GitBranch size={10} aria-hidden="true" />
                   <span>{pendingMerges} diff ready</span>
                 </span>
@@ -68,17 +55,8 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
 
         <button
           type="button"
-          className="codex-pill pressable hover-surface"
+          className="codex-pill pressable hover-surface swarm-open-btn"
           onClick={() => onOpenMissionControl(swarm.turnId)}
-          style={{
-            height: 27,
-            padding: '0 10px',
-            fontSize: 'calc(11.5px * var(--text-scale, 1))',
-            fontWeight: 550,
-            color: 'var(--text-primary)',
-            borderColor: 'color-mix(in srgb, var(--accent-brand) 38%, var(--border-default))',
-            background: 'var(--accent-brand-soft)',
-          }}
         >
           <span>Mission Control</span>
           <ArrowUpRight size={12} aria-hidden="true" />
@@ -106,9 +84,9 @@ export function SwarmSummaryCard({ swarm, onOpenMissionControl }: SwarmSummaryCa
                 ) : (
                   <CheckCircle2 size={11} style={{ color: 'var(--accent-green)' }} aria-hidden="true" />
                 )}
-                <Bot size={11} style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+                <SwarmBeeIcon size={11} active={w.status === 'working'} />
                 <span className="mono">@{w.name}</span>
-                <span style={{ color: 'var(--text-muted)', fontSize: 'calc(10px * var(--text-scale, 1))' }}>{w.role}</span>
+                <span className="ag-panel-muted-tag">{w.role}</span>
               </button>
             );
           })}

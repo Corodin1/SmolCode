@@ -813,15 +813,12 @@ export class AgentOrchestrator {
             c.kind === 'skill' &&
             (c.skillName ?? c.label).replace(/^\/+/, '').toLowerCase() === 'swarm',
         ) || /(?:^|\s)\/swarm\b/i.test(params.userPrompt);
+      const explicitMultiAgentIntent =
+        /\b(swarm|subagents?|parallel\s+(?:workers?|agents?|tasks?)|multi-?agent|delegate\s+to\s+workers?)\b/i.test(
+          params.userPrompt,
+        );
       const enableSubagents =
-        !isPlanMode &&
-        (hasSwarmSkill ||
-          (!smallLocalTier &&
-            (thread.effort === 'high' ||
-              thread.effort === 'xhigh' ||
-              /\b(swarm|subagent|subagents|parallel|workers?|team|delegate|audit|investigate)\b/i.test(
-                params.userPrompt,
-              ))));
+        !isPlanMode && (hasSwarmSkill || (!smallLocalTier && explicitMultiAgentIntent));
       const webLookupEnabled = settings.webLookupEnabled !== false;
       const activePlanEntry =
         thread.interactionMode === 'build' ? this.findLatestApprovedPlan(thread.id) : null;
@@ -3936,6 +3933,9 @@ export class AgentOrchestrator {
         args.workspace === 'worktree' || (args.workspace !== 'shared' && role === 'coder')
           ? 'worktree'
           : 'shared';
+      const seedFiles = Array.isArray(args.seedFiles)
+        ? args.seedFiles.map((f) => String(f)).filter(Boolean)
+        : undefined;
       const tasks = Array.isArray(args.tasks)
         ? args.tasks.map((t) => String(t)).filter(Boolean)
         : undefined;
@@ -3952,6 +3952,7 @@ export class AgentOrchestrator {
         brief,
         workspaceMode,
         threadGroupId: typeof args.threadGroupId === 'string' ? args.threadGroupId : undefined,
+        seedFiles,
         tasks,
         wait: Boolean(args.wait),
       });

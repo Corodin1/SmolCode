@@ -5,6 +5,15 @@ import { resolveActiveCustomTheme, resolveWindowMaterial } from '../../src/share
 import { resolveInsideWorkdir } from '../tools/fs-tools';
 import { openTargetInEditor } from '../tools/open-in-editor';
 import {
+  getGitFileDiffContents,
+  getGitRepoSummary,
+  listDirectoryEntries,
+  readWorkspaceFileSafe,
+  revertGitFileChanges,
+  stageOrUnstageGitFile,
+  writeWorkspaceFileSafe,
+} from '../tools/workspace-inspector';
+import {
   detectLocalImageBackends,
   downloadImageModelPreset,
   getGeneratedImagesRoot,
@@ -507,6 +516,52 @@ export function registerIpcHandlers(deps: {
     },
   );
 
+  const requireProjectRoot = (projectId: string): string => {
+    const project = store.getProject(projectId);
+    if (!project) throw new Error(`Project not found: ${projectId}`);
+    return project.rootPath;
+  };
+
+  ipcMain.handle(
+    'smolcode:list-workspace-entries',
+    (_e, projectId: string, relDir = '', includeIgnored = false) =>
+      listDirectoryEntries(requireProjectRoot(projectId), relDir, includeIgnored),
+  );
+
+  ipcMain.handle(
+    'smolcode:read-workspace-file',
+    (_e, projectId: string, filePath: string) =>
+      readWorkspaceFileSafe(requireProjectRoot(projectId), filePath),
+  );
+
+  ipcMain.handle(
+    'smolcode:write-workspace-file',
+    (_e, projectId: string, filePath: string, content: string) =>
+      writeWorkspaceFileSafe(requireProjectRoot(projectId), filePath, content),
+  );
+
+  ipcMain.handle('smolcode:get-git-summary', (_e, projectId: string) =>
+    getGitRepoSummary(requireProjectRoot(projectId)),
+  );
+
+  ipcMain.handle(
+    'smolcode:get-git-file-diff',
+    (_e, projectId: string, filePath: string, staged = false) =>
+      getGitFileDiffContents(requireProjectRoot(projectId), filePath, staged),
+  );
+
+  ipcMain.handle(
+    'smolcode:stage-git-file',
+    (_e, projectId: string, filePath: string, stage: boolean) =>
+      stageOrUnstageGitFile(requireProjectRoot(projectId), filePath, stage),
+  );
+
+  ipcMain.handle(
+    'smolcode:revert-git-file',
+    (_e, projectId: string, filePath: string) =>
+      revertGitFileChanges(requireProjectRoot(projectId), filePath),
+  );
+
   ipcMain.handle(
     'smolcode:pick-attachment-files',
     async (_e, projectId: string) => {
@@ -715,13 +770,31 @@ export function registerIpcHandlers(deps: {
     (
       _e,
       input: {
-        threadId: string;
+        threadId?: string;
+        projectId?: string;
         cols: number;
         rows: number;
         shellPref?: AppSettings['defaultShell'];
       },
     ) => {
-      const { workdir } = resolveThreadWorkdir(input.threadId);
+      let workdir = '';
+      if (input.threadId && !input.threadId.startsWith('draft:')) {
+        try {
+          workdir = resolveThreadWorkdir(input.threadId).workdir;
+        } catch {
+          workdir = '';
+        }
+      }
+      if (!workdir && input.projectId) {
+        workdir = store.getProject(input.projectId)?.rootPath ?? '';
+      }
+      if (!workdir && input.threadId?.startsWith('draft:')) {
+        const draftPid = input.threadId.slice('draft:'.length);
+        workdir = store.getProject(draftPid)?.rootPath ?? '';
+      }
+      if (!workdir) {
+        workdir = store.listProjects()[0]?.rootPath ?? process.cwd();
+      }
       const settings = store.getSettings();
       return ptyManager.spawn({
         cwd: workdir,

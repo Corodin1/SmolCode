@@ -125,15 +125,16 @@ Coordinate specialized parallel workers using SmolCode's Antigravity-style Swarm
    - \`goalTitle\`: 4–8 word goal headline
    - \`goalLine\`: concise 1-sentence objective (<= 14 words)
    - \`threads\`: 1–6 outcome-based workstreams (\`{ id, title, goal, workerNames }\`) grouped by deliverable, never just by role.
-2. **Spawn Specialized Workers (\`swarm_spawn_worker\`):**
+2. **Spawn Bounded Workers (\`swarm_spawn_worker\`):**
    - Pick lowercase worker names (\`auditor\`, \`api-coder\`, \`ui-polish\`, \`verifier\`) or pass \`tasks[]\` to shard homogeneous slices (\`<name>-1\`..\`<name>-n\`).
+   - Always pass \`seedFiles[]\` (up to 4 workspace-relative file paths) when you already know the target files so workers skip redundant search steps.
    - Use \`workspace: "worktree"\` for \`coder\` workers that edit files concurrently so their diffs stay isolated for user review/merge.
    - Use \`workspace: "shared"\` for read-only \`scout\`, \`researcher\`, \`reviewer\`, and \`verifier\` workers.
-   - Write self-contained \`brief\`s specifying exact file ownership, constraints, and what "done" looks like—workers start with a fresh context.
-3. **Coordinate on the Shared Board (\`swarm_post_message\`):**
-   - Direct follow-ups with \`to: "@<worker-name>"\` or \`to: "@all"\`. Workers post updates, blockers, and final reports back to \`@coordinator\`.
+   - Write self-contained \`brief\`s specifying exact file ownership, constraints, and what "done" looks like—workers run under strict step/token budgets with persistent Working Memory.
+3. **Coordinate & Wake on the Shared Board (\`swarm_post_message\`):**
+   - Direct follow-ups with \`to: "@<worker-name>"\` (wakes a finished worker with its preserved Working Memory) or \`to: "@all"\`. Avoid redundant status chatter.
 4. **Wait, Verify & Synthesize (\`swarm_wait\`):**
-   - Call \`swarm_wait\` to collect worker results once all parallel branches finish.
+   - Call \`swarm_wait\` once to collect concise structured results when parallel branches finish.
    - Review worker summaries and worktree modified files, run final verification if needed, and summarize ready-to-merge worktrees cleanly before \`finish_turn\`.`,
   },
   {

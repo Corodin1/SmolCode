@@ -2,12 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { FrostedSurface } from './components/Common/FrostedSurface';
 import { Composer } from './components/Composer/Composer';
 import { CommandPalette, type PaletteCommand } from './components/Modals/CommandPalette';
-import { FilePreviewModal, type FilePreviewTarget } from './components/Modals/FilePreviewModal';
 import { ShortcutsModal } from './components/Modals/ShortcutsModal';
 import { UndoConfirmModal } from './components/Modals/UndoConfirmModal';
+import { RightWorkbenchPanel } from './components/RightPanel/RightWorkbenchPanel';
 import { Sidebar } from './components/Sidebar/Sidebar';
-import { SwarmMissionControl } from './components/Swarm/SwarmMissionControl';
-import { TerminalDrawer } from './components/Terminal/TerminalDrawer';
 import { NewThreadHero } from './components/Thread/NewThreadHero';
 import { ThreadView } from './components/Thread/ThreadView';
 import { Titlebar } from './components/Titlebar';
@@ -16,7 +14,15 @@ import { AutomationsView } from './components/Views/AutomationsView';
 import { McpView } from './components/Views/McpView';
 import { SettingsView } from './components/Views/SettingsView';
 import { SkillsView } from './components/Views/SkillsView';
-import type { ApprovalRequest, ComposerChip, ThreadRecord } from './shared/types';
+import type {
+  ApprovalRequest,
+  ComposerChip,
+  GitRepoSummary,
+  RightPanelTab,
+  RightPanelWorkspaceTab,
+  RightPanelWorkspaceTabKind,
+  ThreadRecord,
+} from './shared/types';
 import { useAgentStream } from './state/useAgentStream';
 import { isDraftThreadId, useWorkspaceStore } from './state/useWorkspaceStore';
 import { playCompletionChime } from './utils/audio-notify';
@@ -29,19 +35,59 @@ export function App() {
     refreshVram,
     settings,
   } = ws;
-  const [draggingPane, setDraggingPane] = useState<'sidebar' | 'terminal' | 'swarm' | null>(
+  const [draggingPane, setDraggingPane] = useState<'sidebar' | 'terminal' | 'right-panel' | null>(
     null,
   );
   const [composerRevision, setComposerRevision] = useState(0);
   const [dockSettling, setDockSettling] = useState(false);
-  const [filePreviewTarget, setFilePreviewTarget] = useState<FilePreviewTarget | null>(null);
   const [undoTargetTurnId, setUndoTargetTurnId] = useState<string | null>(null);
-  const [swarmOpen, setSwarmOpen] = useState(false);
-  const [swarmWidth, setSwarmWidth] = useState(390);
+  const [gitSummary, setGitSummary] = useState<GitRepoSummary | null>(null);
+  const [rightPanelInstant, setRightPanelInstant] = useState(false);
+  const [rightPanelClosing, setRightPanelClosing] = useState(false);
+  const [sidebarClosing, setSidebarClosing] = useState(false);
+  const [workspaceTabs, setWorkspaceTabs] = useState<RightPanelWorkspaceTab[]>([]);
+  const [activeWorkspaceTabId, setActiveWorkspaceTabId] = useState<string>('home');
   const [selectedSwarmTurnId, setSelectedSwarmTurnId] = useState<string | null>(null);
   const lastAutoOpenedSwarmRef = useRef<string | null>(null);
+  const closePanelTimerRef = useRef<number | null>(null);
+  const closeSidebarTimerRef = useRef<number | null>(null);
+  const browserSeqRef = useRef(0);
+  const rightPanelWidthRef = useRef(ws.rightPanelWidth);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const composerDockRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    rightPanelWidthRef.current = ws.rightPanelWidth;
+  }, [ws.rightPanelWidth]);
+
+  const refreshGitSummary = useCallback((projectId?: string | null) => {
+    const pid = projectId ?? ws.activeProject?.id;
+    if (!pid || !window.smolcode?.getGitSummary) {
+      setGitSummary(null);
+      return;
+    }
+    void window.smolcode
+      .getGitSummary(pid)
+      .then(setGitSummary)
+      .catch(() => setGitSummary(null));
+  }, [ws.activeProject?.id]);
+
+  useEffect(() => {
+    const pid = ws.activeProject?.id;
+    if (!pid || !window.smolcode?.getGitSummary) return;
+    let cancelled = false;
+    void window.smolcode
+      .getGitSummary(pid)
+      .then((summary) => {
+        if (!cancelled) setGitSummary(summary);
+      })
+      .catch(() => {
+        if (!cancelled) setGitSummary(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ws.activeProject?.id]);
 
   const handleThreadPatchLocal = useCallback(
     (threadId: string, patch: Partial<ThreadRecord>) => {
@@ -63,6 +109,7 @@ export function App() {
     (threadId: string, threadTitle?: string) => {
       if (threadId === activeThreadId) {
         void refreshVram();
+        refreshGitSummary();
       }
       if (settings.soundOnComplete) {
         playCompletionChime();
@@ -74,7 +121,7 @@ export function App() {
         );
       }
     },
-    [activeThreadId, refreshVram, settings.notifyOnComplete, settings.soundOnComplete],
+    [activeThreadId, refreshGitSummary, refreshVram, settings.notifyOnComplete, settings.soundOnComplete],
   );
 
   const handleApprovalRequested = useCallback(
@@ -110,6 +157,211 @@ export function App() {
       (w) => w.status === 'working' || w.status === 'queued' || w.status === 'waiting',
     ).length ?? 0;
 
+  const { openRightPanelTab, setRightPanelOpen, setSidebarOpen } = ws;
+
+  const openSidebarAnimated = useCallback(() => {
+    if (closeSidebarTimerRef.current !== null) {
+      window.clearTimeout(closeSidebarTimerRef.current);
+      closeSidebarTimerRef.current = null;
+    }
+    setSidebarClosing(false);
+    setSidebarOpen(true);
+  }, [setSidebarOpen]);
+
+  const closeSidebarAnimated = useCallback(() => {
+    if (closeSidebarTimerRef.current !== null) {
+      window.clearTimeout(closeSidebarTimerRef.current);
+      closeSidebarTimerRef.current = null;
+    }
+    if (settings.reduceMotion) {
+      setSidebarClosing(false);
+      setSidebarOpen(false);
+      return;
+    }
+    setSidebarClosing(true);
+    closeSidebarTimerRef.current = window.setTimeout(() => {
+      closeSidebarTimerRef.current = null;
+      setSidebarClosing(false);
+      setSidebarOpen(false);
+    }, 235);
+  }, [setSidebarOpen, settings.reduceMotion]);
+
+  const toggleSidebarAnimated = useCallback(() => {
+    if (ws.sidebarOpen && !sidebarClosing) {
+      closeSidebarAnimated();
+    } else {
+      openSidebarAnimated();
+    }
+  }, [closeSidebarAnimated, openSidebarAnimated, sidebarClosing, ws.sidebarOpen]);
+
+  const openPanelAnimated = useCallback(
+    (instant = false) => {
+      if (closePanelTimerRef.current !== null) {
+        window.clearTimeout(closePanelTimerRef.current);
+        closePanelTimerRef.current = null;
+      }
+      setRightPanelInstant(instant);
+      setRightPanelClosing(false);
+      setRightPanelOpen(true);
+    },
+    [setRightPanelOpen],
+  );
+
+  const closePanelAnimated = useCallback(
+    (instant = false) => {
+      if (closePanelTimerRef.current !== null) {
+        window.clearTimeout(closePanelTimerRef.current);
+        closePanelTimerRef.current = null;
+      }
+      if (instant || settings.reduceMotion) {
+        setRightPanelInstant(false);
+        setRightPanelClosing(false);
+        setRightPanelOpen(false);
+        return;
+      }
+      setRightPanelInstant(false);
+      setRightPanelClosing(true);
+      closePanelTimerRef.current = window.setTimeout(() => {
+        closePanelTimerRef.current = null;
+        setRightPanelClosing(false);
+        setRightPanelOpen(false);
+      }, 235);
+    },
+    [setRightPanelOpen, settings.reduceMotion],
+  );
+
+  const togglePanelAnimated = useCallback(
+    (instant = false) => {
+      if (ws.rightPanelOpen && !rightPanelClosing) {
+        closePanelAnimated(instant);
+      } else {
+        openPanelAnimated(instant);
+      }
+    },
+    [closePanelAnimated, openPanelAnimated, rightPanelClosing, ws.rightPanelOpen],
+  );
+
+  const openWorkspaceTab = useCallback(
+    (
+      kind: RightPanelWorkspaceTabKind,
+      opts?: {
+        title?: string;
+        filePath?: string;
+        startLine?: number;
+        endLine?: number;
+        url?: string;
+        forceNew?: boolean;
+      },
+    ) => {
+      openPanelAnimated(false);
+      if (kind === 'changes') {
+        refreshGitSummary();
+      }
+      if (kind === 'file' && opts?.filePath) {
+        const cleanRel = opts.filePath.replace(/\\/g, '/');
+        const tabId = `file:${cleanRel}`;
+        const label = cleanRel.split('/').pop() || cleanRel;
+        setWorkspaceTabs((prev) => {
+          const exists = prev.find((t) => t.id === tabId);
+          if (exists) {
+            return prev.map((t) =>
+              t.id === tabId
+                ? {
+                    ...t,
+                    startLine: opts.startLine ?? t.startLine,
+                    endLine: opts.endLine ?? t.endLine,
+                  }
+                : t,
+            );
+          }
+          return [
+            ...prev,
+            {
+              id: tabId,
+              kind: 'file',
+              title: opts.title ?? label,
+              filePath: cleanRel,
+              startLine: opts.startLine,
+              endLine: opts.endLine,
+            },
+          ];
+        });
+        setActiveWorkspaceTabId(tabId);
+        return;
+      }
+
+      if (kind === 'browser') {
+        const existing =
+          !opts?.url && !opts?.forceNew
+            ? workspaceTabs.find((t) => t.kind === 'browser')
+            : null;
+        if (existing) {
+          setActiveWorkspaceTabId(existing.id);
+          return;
+        }
+        browserSeqRef.current += 1;
+        const tabId = `browser:${browserSeqRef.current}`;
+        setWorkspaceTabs((prev) => [
+          ...prev,
+          {
+            id: tabId,
+            kind: 'browser',
+            title: opts?.title ?? 'Browser',
+            url: opts?.url ?? 'http://localhost:3000',
+          },
+        ]);
+        setActiveWorkspaceTabId(tabId);
+        return;
+      }
+
+      const singletonId = `${kind}:main`;
+      const defaultTitle =
+        opts?.title ??
+        (kind === 'changes'
+          ? 'Review'
+          : kind === 'files'
+            ? 'Files'
+            : kind === 'terminal'
+              ? 'Terminal'
+              : 'Swarm');
+      setWorkspaceTabs((prev) => {
+        if (prev.some((t) => t.id === singletonId)) return prev;
+        return [...prev, { id: singletonId, kind, title: defaultTitle }];
+      });
+      setActiveWorkspaceTabId(singletonId);
+      if (kind === 'changes' || kind === 'files' || kind === 'swarm') {
+        openRightPanelTab(kind as RightPanelTab);
+      }
+    },
+    [openPanelAnimated, openRightPanelTab, refreshGitSummary, workspaceTabs],
+  );
+
+  const closeWorkspaceTab = useCallback(
+    (tabId: string) => {
+      const idx = workspaceTabs.findIndex((t) => t.id === tabId);
+      if (idx === -1) return;
+      const next = workspaceTabs.filter((t) => t.id !== tabId);
+      setWorkspaceTabs(next);
+      if (activeWorkspaceTabId === tabId) {
+        setActiveWorkspaceTabId(
+          next.length === 0 ? 'home' : next[Math.min(idx, next.length - 1)].id,
+        );
+      }
+    },
+    [activeWorkspaceTabId, workspaceTabs],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (closePanelTimerRef.current !== null) {
+        window.clearTimeout(closePanelTimerRef.current);
+      }
+      if (closeSidebarTimerRef.current !== null) {
+        window.clearTimeout(closeSidebarTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!activeSwarm) return;
     if (
@@ -119,9 +371,9 @@ export function App() {
     ) {
       lastAutoOpenedSwarmRef.current = activeSwarm.id;
       setSelectedSwarmTurnId(activeSwarm.turnId);
-      setSwarmOpen(true);
+      openWorkspaceTab('swarm');
     }
-  }, [activeSwarm, ws.settings.showSwarmPaneAuto]);
+  }, [activeSwarm, openWorkspaceTab, ws.settings.showSwarmPaneAuto]);
 
   // Global Codex keyboard shortcuts
   useEffect(() => {
@@ -132,15 +384,20 @@ export function App() {
       if (key === 'k') {
         e.preventDefault();
         ws.setPaletteOpen((v) => !v);
+      } else if (e.shiftKey && key === 'b') {
+        e.preventDefault();
+        togglePanelAnimated(false);
       } else if (key === 'b') {
         e.preventDefault();
-        ws.setSidebarOpen((v) => !v);
+        toggleSidebarAnimated();
       } else if (key === 'j') {
         e.preventDefault();
-        ws.setTerminalOpen((v) => !v);
-      } else if (e.shiftKey && key === 'm') {
-        e.preventDefault();
-        void ws.toggleMiniMode();
+        const activeTab = workspaceTabs.find((t) => t.id === activeWorkspaceTabId);
+        if (ws.rightPanelOpen && !rightPanelClosing && activeTab?.kind === 'terminal') {
+          closePanelAnimated(false);
+        } else {
+          openWorkspaceTab('terminal');
+        }
       } else if (key === 'n') {
         e.preventDefault();
         if (ws.activeProject) {
@@ -159,26 +416,45 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [ws]);
+  }, [
+    activeWorkspaceTabId,
+    closePanelAnimated,
+    openWorkspaceTab,
+    rightPanelClosing,
+    togglePanelAnimated,
+    toggleSidebarAnimated,
+    workspaceTabs,
+    ws,
+  ]);
 
   // Pointer-capture drag resizing
   useEffect(() => {
     if (!draggingPane) return;
+    document.body.setAttribute('data-resizing', draggingPane);
+    window.getSelection()?.removeAllRanges();
     const onMove = (e: PointerEvent) => {
       if (draggingPane === 'sidebar') {
         ws.setSidebarWidth(Math.max(210, Math.min(360, e.clientX)));
       } else if (draggingPane === 'terminal') {
         ws.setTerminalHeight(Math.max(130, Math.min(460, window.innerHeight - e.clientY)));
-      } else if (draggingPane === 'swarm') {
-        setSwarmWidth(Math.max(320, Math.min(640, window.innerWidth - e.clientX)));
+      } else if (draggingPane === 'right-panel') {
+        ws.setRightPanelWidth(Math.max(320, Math.min(760, window.innerWidth - e.clientX)));
       }
     };
-    const onUp = () => setDraggingPane(null);
+    const onUp = () => {
+      if (draggingPane === 'right-panel') {
+        ws.persistRightPanelWidth(rightPanelWidthRef.current);
+      }
+      setDraggingPane(null);
+    };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
     return () => {
+      document.body.removeAttribute('data-resizing');
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
     };
   }, [draggingPane, ws]);
 
@@ -330,21 +606,63 @@ export function App() {
       label: 'Toggle Sidebar',
       group: 'View',
       shortcut: 'Ctrl+B',
-      run: () => ws.setSidebarOpen((v) => !v),
+      run: () => toggleSidebarAnimated(),
     },
+    {
+      id: 'cmd-toggle-right-panel',
+      label: 'Toggle Right Workbench Panel',
+      group: 'View',
+      shortcut: 'Ctrl+Shift+B',
+      run: () => togglePanelAnimated(false),
+    },
+    {
+      id: 'cmd-wb-files',
+      label: 'Inspect Workspace Files',
+      group: 'Workbench',
+      run: () => openWorkspaceTab('files'),
+    },
+    {
+      id: 'cmd-wb-changes',
+      label: 'Review Git Changes & Diffs',
+      group: 'Workbench',
+      run: () => openWorkspaceTab('changes'),
+    },
+    {
+      id: 'cmd-open-browser',
+      label: 'Open Built-in Browser',
+      group: 'Workbench',
+      run: () => openWorkspaceTab('browser'),
+    },
+    ...(ws.activeProject
+      ? [
+          {
+            id: 'cmd-open-folder',
+            label: 'Open Project Folder',
+            group: 'Workspace',
+            run: () => {
+              if (!ws.activeProject) return;
+              void window.smolcode
+                ?.openInEditor(ws.activeProject.rootPath, 'explorer')
+                .then((res) => {
+                  if (res?.message) ws.showToast(res.message);
+                });
+            },
+          },
+        ]
+      : []),
     {
       id: 'cmd-toggle-terminal',
       label: 'Toggle Integrated Terminal',
       group: 'View',
       shortcut: 'Ctrl+J',
-      run: () => ws.setTerminalOpen((v) => !v),
-    },
-    {
-      id: 'cmd-mini-window',
-      label: 'Toggle Pop-out Mini Window',
-      group: 'View',
-      shortcut: 'Ctrl+Shift+M',
-      run: () => void ws.toggleMiniMode(),
+      run: () => {
+        const activeTab = workspaceTabs.find((t) => t.id === activeWorkspaceTabId);
+        if (ws.rightPanelOpen && !rightPanelClosing && activeTab?.kind === 'terminal') {
+          closePanelAnimated(false);
+        } else {
+          openWorkspaceTab('terminal');
+        }
+      },
     },
     {
       id: 'cmd-toggle-theme',
@@ -375,32 +693,16 @@ export function App() {
     },
   ];
 
-  const activeWorkdir = ws.activeProject?.rootPath ?? '';
-
   return (
     <div className="app-shell">
       <Titlebar
         project={ws.activeProject}
         thread={ws.activeThread}
         centerView={ws.centerView}
-        theme={ws.resolvedTheme}
-        sidebarOpen={ws.sidebarOpen}
-        terminalOpen={ws.terminalOpen}
-        swarmOpen={swarmOpen && Boolean(activeSwarm)}
-        swarmActiveCount={activeSwarmWorkingCount}
-        hasSwarm={Boolean(activeSwarm)}
-        miniWindow={ws.miniWindow}
-        preferredEditor={ws.settings.preferredEditor}
-        onToggleSidebar={() => ws.setSidebarOpen((v) => !v)}
-        onToggleTerminal={() => ws.setTerminalOpen((v) => !v)}
-        onToggleSwarm={() => setSwarmOpen((v) => !v)}
-        onToggleTheme={() =>
-          void ws.updateSettings({
-            theme: ws.resolvedTheme === 'dark' ? 'light' : 'dark',
-            ...(ws.settings.activeCustomThemeId ? { activeCustomThemeId: null } : {}),
-          })
-        }
-        onToggleMiniWindow={() => void ws.toggleMiniMode()}
+        sidebarOpen={ws.sidebarOpen && !sidebarClosing}
+        rightPanelOpen={ws.rightPanelOpen && !rightPanelClosing}
+        onToggleSidebar={() => toggleSidebarAnimated()}
+        onToggleRightPanel={() => togglePanelAnimated(false)}
         onNewThread={() => {
           if (ws.activeProject) ws.startNewThread(ws.activeProject.id);
           else void ws.pickAndOpenProject();
@@ -410,22 +712,15 @@ export function App() {
             void ws.updateThread(ws.activeThread.id, { title });
           }
         }}
-        onOpenInEditor={(editor, persistPreference) => {
-          if (!activeWorkdir) return;
-          void window.smolcode?.openInEditor(activeWorkdir, editor).then((res) => {
-            if (persistPreference && res?.ok && editor !== ws.settings.preferredEditor) {
-              void ws.updateSettings({ preferredEditor: editor });
-            }
-            if (res?.message) ws.showToast(res.message);
-          });
-        }}
       />
 
       <div className="workspace-body">
-        {ws.sidebarOpen && (
+        {(ws.sidebarOpen || sidebarClosing) && (
           <>
             <Sidebar
               width={ws.sidebarWidth}
+              closing={sidebarClosing}
+              closed={!ws.sidebarOpen && !sidebarClosing}
               centerView={ws.centerView}
               projects={ws.projects}
               threads={ws.threads}
@@ -459,14 +754,21 @@ export function App() {
               onNavigateView={(view) => ws.setCenterView(view)}
               onOpenShortcuts={() => ws.setShortcutsOpen(true)}
             />
-            <div
-              className="resize-handle-v"
-              data-dragging={draggingPane === 'sidebar'}
-              onPointerDown={() => setDraggingPane('sidebar')}
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize sidebar"
-            />
+            {ws.sidebarOpen && !sidebarClosing && (
+              <div
+                className="resize-handle-v"
+                data-dragging={draggingPane === 'sidebar'}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  window.getSelection()?.removeAllRanges();
+                  e.currentTarget.setPointerCapture?.(e.pointerId);
+                  setDraggingPane('sidebar');
+                }}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize sidebar"
+              />
+            )}
           </>
         )}
 
@@ -853,12 +1155,7 @@ export function App() {
                         }}
                         onPreviewFile={(filePath, startLine, endLine) => {
                           if (!ws.activeProject) return;
-                          setFilePreviewTarget({
-                            projectId: ws.activeProject.id,
-                            filePath,
-                            startLine,
-                            endLine,
-                          });
+                          openWorkspaceTab('file', { filePath, startLine, endLine });
                         }}
                         onOpenFileInEditor={(filePath) => {
                           if (!ws.activeProject) return;
@@ -918,7 +1215,7 @@ export function App() {
                         }}
                         onOpenSwarm={(turnId) => {
                           setSelectedSwarmTurnId(turnId);
-                          setSwarmOpen(true);
+                          openWorkspaceTab('swarm');
                         }}
                       />
                       </div>
@@ -929,24 +1226,80 @@ export function App() {
               );
             })()
           )}
+        </main>
 
-          {ws.terminalOpen && (
+        {(ws.rightPanelOpen || rightPanelClosing || workspaceTabs.length > 0) &&
+          !ws.miniWindow && (
             <>
-              <div
-                className="resize-handle-h"
-                data-dragging={draggingPane === 'terminal'}
-                onPointerDown={() => setDraggingPane('terminal')}
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Resize terminal"
-              />
-              <TerminalDrawer
-                threadId={ws.activeThreadId}
-                height={ws.terminalHeight}
-                theme={ws.resolvedTheme}
-                fontSizeScale={ws.settings.fontSize}
-                defaultShell={ws.settings.defaultShell}
-                onSendSelectionToComposer={(snippet) => {
+              {ws.rightPanelOpen && !rightPanelClosing && (
+                <div
+                  className="resize-handle-v"
+                  data-dragging={draggingPane === 'right-panel'}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    window.getSelection()?.removeAllRanges();
+                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    setDraggingPane('right-panel');
+                  }}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize right workbench panel"
+                />
+              )}
+              <RightWorkbenchPanel
+                width={ws.rightPanelWidth}
+                activeTab={ws.rightPanelTab}
+                tabs={workspaceTabs}
+                activeWorkspaceTabId={activeWorkspaceTabId}
+                closing={rightPanelClosing}
+                closed={!ws.rightPanelOpen && !rightPanelClosing}
+                instant={rightPanelInstant}
+                project={ws.activeProject}
+                thread={ws.activeThread}
+                turns={stream.turns}
+                settings={ws.settings}
+                resolvedTheme={ws.resolvedTheme}
+                activeSwarm={activeSwarm}
+                swarmActiveCount={activeSwarmWorkingCount}
+                gitSummary={gitSummary}
+                inspectTarget={ws.inspectFileTarget}
+                terminalOpen={workspaceTabs.some((t) => t.kind === 'terminal')}
+                onChangeTab={(tab) => {
+                  if (tab === 'home') {
+                    setActiveWorkspaceTabId('home');
+                    ws.setRightPanelTab('home');
+                    return;
+                  }
+                  openWorkspaceTab(tab as RightPanelWorkspaceTabKind);
+                }}
+                onSelectWorkspaceTab={(tabId) => setActiveWorkspaceTabId(tabId)}
+                onCloseWorkspaceTab={(tabId) => closeWorkspaceTab(tabId)}
+                onOpenWorkspaceTab={(kind, opts) => openWorkspaceTab(kind, opts)}
+                onDirtyTabChange={(tabId, dirty) =>
+                  setWorkspaceTabs((prev) =>
+                    prev.map((t) =>
+                      t.id === tabId && t.dirty !== dirty ? { ...t, dirty } : t,
+                    ),
+                  )
+                }
+                onUpdateWorkspaceTab={(tabId, patch) =>
+                  setWorkspaceTabs((prev) =>
+                    prev.map((t) => (t.id === tabId ? { ...t, ...patch } : t)),
+                  )
+                }
+                onClose={() => closePanelAnimated(false)}
+                onInspectFile={(filePath) => openWorkspaceTab('file', { filePath })}
+                onAttachChip={(chip) => {
+                  if (!ws.activeThread) return;
+                  const existing = ws.activeThread.draftChips ?? [];
+                  if (!existing.some((c) => c.id === chip.id)) {
+                    void ws.updateThread(ws.activeThread.id, {
+                      draftChips: [...existing, chip],
+                    });
+                  }
+                  ws.setCenterView('thread');
+                }}
+                onSendTerminalToComposer={(snippet) => {
                   if (!ws.activeThread) return;
                   void ws.updateThread(ws.activeThread.id, {
                     draftChips: [
@@ -954,42 +1307,42 @@ export function App() {
                       {
                         id: `term:${Date.now()}`,
                         kind: 'terminal',
-                        label: `Terminal output`,
+                        label: 'Terminal output',
                         body: snippet,
                       },
                     ],
                   });
                   ws.setCenterView('thread');
                 }}
-                onClose={() => ws.setTerminalOpen(false)}
+                onGitSummaryChange={setGitSummary}
+                onOpenInEditor={(targetPath, editor, persistPreference) => {
+                  void window.smolcode?.openInEditor(targetPath, editor).then((res) => {
+                    if (persistPreference && res?.ok && editor !== ws.settings.preferredEditor) {
+                      void ws.updateSettings({ preferredEditor: editor });
+                    }
+                    if (res?.message) ws.showToast(res.message);
+                  });
+                }}
+                onToggleTerminal={() => openWorkspaceTab('terminal')}
+                onToggleTheme={() =>
+                  void ws.updateSettings({
+                    theme: ws.resolvedTheme === 'dark' ? 'light' : 'dark',
+                    ...(ws.settings.activeCustomThemeId ? { activeCustomThemeId: null } : {}),
+                  })
+                }
+                onOpenFullSettings={(tab = 'general') => {
+                  ws.setSettingsTab(tab);
+                  ws.setCenterView('settings');
+                }}
+                onRefreshTurns={async () => {
+                  if (!ws.activeThreadId || !window.smolcode) return;
+                  const reloaded = await window.smolcode.listTurns(ws.activeThreadId);
+                  stream.setTurns(reloaded);
+                }}
+                onToast={ws.showToast}
               />
             </>
           )}
-        </main>
-
-        {swarmOpen && activeSwarm && ws.centerView === 'thread' && (
-          <>
-            <div
-              className="resize-handle-v"
-              data-dragging={draggingPane === 'swarm'}
-              onPointerDown={() => setDraggingPane('swarm')}
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="Resize Swarm Mission Control"
-            />
-            <SwarmMissionControl
-              swarm={activeSwarm}
-              width={swarmWidth}
-              onClose={() => setSwarmOpen(false)}
-              onRefreshTurns={async () => {
-                if (!ws.activeThreadId || !window.smolcode) return;
-                const reloaded = await window.smolcode.listTurns(ws.activeThreadId);
-                stream.setTurns(reloaded);
-              }}
-              onToast={ws.showToast}
-            />
-          </>
-        )}
       </div>
 
       {ws.toast && (
@@ -1092,21 +1445,6 @@ export function App() {
             );
           }}
           onClose={() => setUndoTargetTurnId(null)}
-        />
-      )}
-
-      {filePreviewTarget && (
-        <FilePreviewModal
-          target={filePreviewTarget}
-          preferredEditor={ws.settings.preferredEditor}
-          onOpenInEditor={(targetPath) => {
-            void window.smolcode
-              ?.openInEditor(targetPath, ws.settings.preferredEditor)
-              .then((res) => {
-                if (res?.message) ws.showToast(res.message);
-              });
-          }}
-          onClose={() => setFilePreviewTarget(null)}
         />
       )}
     </div>

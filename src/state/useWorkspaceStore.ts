@@ -13,10 +13,12 @@ import type {
   CloudProvider,
   ComposerChip,
   InferenceProvider,
+  InspectFileTarget,
   McpServerConfig,
   OllamaModelInfo,
   ProjectRecord,
   ProviderKeyStatus,
+  RightPanelTab,
   SettingsTab,
   SkillEntry,
   ThreadRecord,
@@ -79,6 +81,10 @@ export function useWorkspaceStore() {
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(268);
+  const [rightPanelOpen, setRightPanelOpen] = useState(true);
+  const [rightPanelWidth, setRightPanelWidth] = useState(360);
+  const [rightPanelTab, setRightPanelTab] = useState<RightPanelTab>('home');
+  const [inspectFileTarget, setInspectFileTarget] = useState<InspectFileTarget | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [terminalHeight, setTerminalHeight] = useState(230);
   const [miniWindow, setMiniWindow] = useState(false);
@@ -307,6 +313,15 @@ export function useWorkspaceStore() {
       window.smolcode.listThreads(),
     ]);
     setSettings(loadedSettings);
+    if (typeof loadedSettings.rightPanelOpen === 'boolean') {
+      setRightPanelOpen(loadedSettings.rightPanelOpen);
+    }
+    if (typeof loadedSettings.rightPanelWidth === 'number') {
+      setRightPanelWidth(Math.max(320, Math.min(760, loadedSettings.rightPanelWidth)));
+    }
+    if (loadedSettings.rightPanelTab) {
+      setRightPanelTab(loadedSettings.rightPanelTab);
+    }
     setProjects(loadedProjects);
     setThreads(loadedThreads);
     setActiveThreadId((prev) =>
@@ -339,6 +354,15 @@ export function useWorkspaceStore() {
       ]);
       if (cancelled) return;
       setSettings(loadedSettings);
+      if (typeof loadedSettings.rightPanelOpen === 'boolean') {
+        setRightPanelOpen(loadedSettings.rightPanelOpen);
+      }
+      if (typeof loadedSettings.rightPanelWidth === 'number') {
+        setRightPanelWidth(Math.max(320, Math.min(760, loadedSettings.rightPanelWidth)));
+      }
+      if (loadedSettings.rightPanelTab) {
+        setRightPanelTab(loadedSettings.rightPanelTab);
+      }
       setProjects(loadedProjects);
       setThreads(loadedThreads);
       // Startup always opens into a fresh draft new thread (persisted only on first message)
@@ -703,6 +727,7 @@ export function useWorkspaceStore() {
     setMiniWindow(next);
     if (next) {
       setSidebarOpen(false);
+      setRightPanelOpen(false);
     } else {
       setSidebarOpen(true);
     }
@@ -712,6 +737,43 @@ export function useWorkspaceStore() {
       // Ignore in web preview
     }
   }, [miniWindow]);
+
+  const setRightPanelOpenPersisted = useCallback(
+    (nextOrFn: boolean | ((prev: boolean) => boolean)) => {
+      setRightPanelOpen((prev) => {
+        const next = typeof nextOrFn === 'function' ? nextOrFn(prev) : nextOrFn;
+        void window.smolcode?.updateSettings({ rightPanelOpen: next }).catch(() => {});
+        return next;
+      });
+    },
+    [],
+  );
+
+  const openRightPanelTab = useCallback((tab: RightPanelTab) => {
+    setRightPanelTab(tab);
+    setRightPanelOpen(true);
+    void window.smolcode
+      ?.updateSettings({ rightPanelTab: tab, rightPanelOpen: true })
+      .catch(() => {});
+  }, []);
+
+  const persistRightPanelWidth = useCallback((w: number) => {
+    const clamped = Math.max(320, Math.min(760, Math.round(w)));
+    setRightPanelWidth(clamped);
+    void window.smolcode?.updateSettings({ rightPanelWidth: clamped }).catch(() => {});
+  }, []);
+
+  const inspectWorkspaceFile = useCallback(
+    (target: InspectFileTarget) => {
+      setInspectFileTarget(target);
+      setRightPanelTab('files');
+      setRightPanelOpen(true);
+      void window.smolcode
+        ?.updateSettings({ rightPanelTab: 'files', rightPanelOpen: true })
+        .catch(() => {});
+    },
+    [],
+  );
 
   return {
     settings,
@@ -735,6 +797,10 @@ export function useWorkspaceStore() {
     settingsTab,
     sidebarOpen,
     sidebarWidth,
+    rightPanelOpen,
+    rightPanelWidth,
+    rightPanelTab,
+    inspectFileTarget,
     terminalOpen,
     terminalHeight,
     miniWindow,
@@ -746,6 +812,13 @@ export function useWorkspaceStore() {
     setSettingsTab,
     setSidebarOpen,
     setSidebarWidth,
+    setRightPanelOpen: setRightPanelOpenPersisted,
+    setRightPanelWidth,
+    persistRightPanelWidth,
+    setRightPanelTab,
+    openRightPanelTab,
+    setInspectFileTarget,
+    inspectWorkspaceFile,
     setTerminalOpen,
     setTerminalHeight,
     setPaletteOpen,

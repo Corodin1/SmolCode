@@ -859,6 +859,69 @@ const mockApi = {
   discardSwarmWorktree: async () => ({ ok: true }),
   killSwarmWorker: async () => ({ ok: true }),
   postSwarmMessage: async () => ({ ok: true }),
+  listWorkspaceEntries: async (_pid, relDir = '') => {
+    if (!relDir) {
+      return [
+        { name: 'electron', relPath: 'electron', kind: 'dir', gitStatus: 'M' },
+        { name: 'src', relPath: 'src', kind: 'dir', gitStatus: 'M' },
+        { name: 'tests', relPath: 'tests', kind: 'dir' },
+        { name: 'package.json', relPath: 'package.json', kind: 'file', sizeBytes: 2088 },
+        { name: 'README.md', relPath: 'README.md', kind: 'file', sizeBytes: 16640 },
+      ];
+    }
+    if (relDir === 'src') {
+      return [
+        { name: 'components', relPath: 'src/components', kind: 'dir', gitStatus: 'M' },
+        { name: 'App.tsx', relPath: 'src/App.tsx', kind: 'file', sizeBytes: 38200, gitStatus: 'M' },
+        { name: 'main.tsx', relPath: 'src/main.tsx', kind: 'file', sizeBytes: 512 },
+      ];
+    }
+    return [
+      { name: 'Titlebar.tsx', relPath: `${relDir}/Titlebar.tsx`, kind: 'file', sizeBytes: 12400, gitStatus: 'M' },
+    ];
+  },
+  readWorkspaceFile: async (_pid, filePath) => ({
+    absPath: `C:\\coding Q4 2026\\SmolCode\\${filePath}`,
+    relPath: filePath,
+    content: `// Inspecting ${filePath}\nexport function AntigravityWorkbench() {\n  return 'Live Monaco Inspector ready';\n}\n`,
+    language: 'typescript',
+    sizeBytes: 112,
+    truncated: false,
+    binary: false,
+  }),
+  writeWorkspaceFile: async (_pid, filePath) => ({ ok: true, relPath: filePath }),
+  getGitSummary: async () => ({
+    isGitRepo: true,
+    branch: 'main',
+    ahead: 0,
+    behind: 0,
+    changes: [
+      { relPath: 'src/components/Titlebar.tsx', status: 'modified', staged: false },
+      { relPath: 'src/components/RightPanel/RightWorkbenchPanel.tsx', status: 'added', staged: true },
+      { relPath: 'src/App.tsx', status: 'modified', staged: false },
+    ],
+  }),
+  getGitFileDiff: async (_pid, filePath) => ({
+    relPath: filePath,
+    originalContent: `export function Titlebar() {\n  return <button>Open</button>;\n}\n`,
+    modifiedContent: `export function Titlebar() {\n  return <nav aria-label="Antigravity workbench rail">Workbench</nav>;\n}\n`,
+    patchText: `--- a/${filePath}\n+++ b/${filePath}\n@@ -1,3 +1,3 @@\n-  return <button>Open</button>;\n+  return <nav aria-label="Antigravity workbench rail">Workbench</nav>;`,
+    language: 'typescript',
+  }),
+  stageGitFile: async () => ({
+    isGitRepo: true,
+    branch: 'main',
+    ahead: 0,
+    behind: 0,
+    changes: [],
+  }),
+  revertGitFile: async () => ({
+    isGitRepo: true,
+    branch: 'main',
+    ahead: 0,
+    behind: 0,
+    changes: [],
+  }),
 };
 
 window.addEventListener('error', (e) => {

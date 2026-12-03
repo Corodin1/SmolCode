@@ -8,8 +8,11 @@ import { resolveTerminalFontSize } from '../../shared/theme-presets';
 import type { AppSettings, FontSizeScale } from '../../shared/types';
 
 interface TerminalDrawerProps {
-  threadId: string | null;
+  threadId?: string | null;
+  projectId?: string | null;
   height: number;
+  embedded?: boolean;
+  active?: boolean;
   theme: 'light' | 'dark';
   fontSizeScale?: FontSizeScale;
   defaultShell: AppSettings['defaultShell'];
@@ -24,8 +27,11 @@ interface TermTab {
 }
 
 export function TerminalDrawer({
-  threadId,
+  threadId = null,
+  projectId = null,
   height,
+  embedded = false,
+  active = true,
   theme,
   fontSizeScale = 'md',
   defaultShell,
@@ -44,11 +50,18 @@ export function TerminalDrawer({
   );
   const initialThemeRef = useRef(theme);
   const initialFontSizeRef = useRef(resolveTerminalFontSize(fontSizeScale));
+  const threadIdRef = useRef(threadId);
+  const projectIdRef = useRef(projectId);
   const tabCounter = useRef(2);
+
+  useEffect(() => {
+    threadIdRef.current = threadId;
+    projectIdRef.current = projectId;
+  }, [threadId, projectId]);
 
   const mountTab = useCallback(
     (tab: TermTab, container: HTMLDivElement) => {
-      if (!threadId || !window.smolcode || termMapRef.current.has(tab.id)) return;
+      if (!window.smolcode || termMapRef.current.has(tab.id)) return;
 
       const term = new Terminal({
         cursorBlink: true,
@@ -63,27 +76,45 @@ export function TerminalDrawer({
       term.loadAddon(fitAddon);
       term.loadAddon(new WebLinksAddon());
       term.open(container);
-      fitAddon.fit();
+      if (container.clientWidth > 0 && container.clientHeight > 0) {
+        fitAddon.fit();
+      }
 
-      const record: { term: Terminal; fit: FitAddon; ptyId: string | null } = {
+      const record: { term: Terminal; fit: FitAddon; ptyId: string | null; disposed?: boolean } = {
         term,
         fit: fitAddon,
         ptyId: null,
       };
       termMapRef.current.set(tab.id, record);
 
+      const cols = Math.max(20, term.cols || 80);
+      const rows = Math.max(6, term.rows || 24);
+
       void window.smolcode
         .spawnTerminal({
-          threadId,
-          cols: term.cols,
-          rows: term.rows,
+          threadId: threadIdRef.current ?? undefined,
+          projectId: projectIdRef.current ?? undefined,
+          cols,
+          rows,
           shellPref: tab.shellPref,
         })
         .then((res) => {
+          if (record.disposed) {
+            void window.smolcode?.closeTerminal(res.ptyId);
+            return;
+          }
           record.ptyId = res.ptyId;
           setTabs((prev) =>
             prev.map((t) => (t.id === tab.id ? { ...t, label: res.shell } : t)),
           );
+          if (container.clientWidth > 0 && container.clientHeight > 0) {
+            fitAddon.fit();
+            void window.smolcode?.resizeTerminal(res.ptyId, term.cols, term.rows);
+          }
+        })
+        .catch((err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          term.writeln(`\r\n[Terminal spawn error: ${message}]`);
         });
 
       const unsub = window.smolcode.onTerminalData((payload) => {
@@ -94,15 +125,49 @@ export function TerminalDrawer({
         if (record.ptyId) void window.smolcode.writeTerminal(record.ptyId, d);
       });
 
-      const ro = new ResizeObserver(() => {
+      let fitRaf: number | null = null;
+      let resizeCommitTimer: number | null = null;
+      const syncTerminalSize = () => {
+        if (container.clientWidth <= 0 || container.clientHeight <= 0) return;
         fitAddon.fit();
         if (record.ptyId) {
           void window.smolcode.resizeTerminal(record.ptyId, term.cols, term.rows);
         }
+      };
+
+      const ro = new ResizeObserver(() => {
+        if (container.clientWidth <= 0 || container.clientHeight <= 0) return;
+        if (fitRaf !== null) window.cancelAnimationFrame(fitRaf);
+        fitRaf = window.requestAnimationFrame(() => {
+          fitRaf = null;
+          if (document.body.hasAttribute('data-resizing')) return;
+          fitAddon.fit();
+        });
+        if (resizeCommitTimer !== null) window.clearTimeout(resizeCommitTimer);
+        resizeCommitTimer = window.setTimeout(() => {
+          resizeCommitTimer = null;
+          if (!document.body.hasAttribute('data-resizing')) {
+            syncTerminalSize();
+          }
+        }, 100);
       });
       ro.observe(container);
 
+      const resizeAttrObserver = new MutationObserver(() => {
+        if (!document.body.hasAttribute('data-resizing')) {
+          window.requestAnimationFrame(syncTerminalSize);
+        }
+      });
+      resizeAttrObserver.observe(document.body, {
+        attributes: true,
+        attributeFilter: ['data-resizing'],
+      });
+
       const cleanup = () => {
+        if (fitRaf !== null) window.cancelAnimationFrame(fitRaf);
+        if (resizeCommitTimer !== null) window.clearTimeout(resizeCommitTimer);
+        resizeAttrObserver.disconnect();
+        record.disposed = true;
         ro.disconnect();
         disp.dispose();
         unsub();
@@ -112,7 +177,7 @@ export function TerminalDrawer({
       };
       (container as unknown as { __cleanup?: () => void }).__cleanup = cleanup;
     },
-    [threadId],
+    [],
   );
 
   useEffect(() => {
@@ -122,7 +187,7 @@ export function TerminalDrawer({
         mountTab(tab, host);
       }
     }
-  }, [tabs, mountTab]);
+  }, [tabs, mountTab, projectId]);
 
   useEffect(() => {
     const hosts = hostMapRef.current;
@@ -131,7 +196,7 @@ export function TerminalDrawer({
         (host as unknown as { __cleanup?: () => void } | null)?.__cleanup?.();
       }
     };
-  }, [threadId]);
+  }, [projectId]);
 
   useEffect(() => {
     for (const entry of termMapRef.current.values()) {
@@ -148,18 +213,31 @@ export function TerminalDrawer({
     for (const entry of termMapRef.current.values()) {
       if (entry.term.options.fontSize !== nextFontSize) {
         entry.term.options.fontSize = nextFontSize;
+        const host = hostMapRef.current.get(activeTabId);
+        if (host && host.clientWidth > 0 && host.clientHeight > 0) {
+          entry.fit.fit();
+          if (entry.ptyId) {
+            void window.smolcode?.resizeTerminal(entry.ptyId, entry.term.cols, entry.term.rows);
+          }
+        }
+      }
+    }
+  }, [fontSizeScale, activeTabId]);
+
+  useEffect(() => {
+    if (!active) return;
+    const raf = window.requestAnimationFrame(() => {
+      const entry = termMapRef.current.get(activeTabId);
+      const host = hostMapRef.current.get(activeTabId);
+      if (entry && host && host.clientWidth > 0 && host.clientHeight > 0) {
         entry.fit.fit();
         if (entry.ptyId) {
           void window.smolcode?.resizeTerminal(entry.ptyId, entry.term.cols, entry.term.rows);
         }
       }
-    }
-  }, [fontSizeScale]);
-
-  useEffect(() => {
-    const active = termMapRef.current.get(activeTabId);
-    active?.fit.fit();
-  }, [height, activeTabId]);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [height, activeTabId, active]);
 
   const addTab = () => {
     const id = `tab-${tabCounter.current++}`;
@@ -209,14 +287,24 @@ export function TerminalDrawer({
   return (
     <section
       aria-label="Integrated terminal"
-      style={{
-        height,
-        flexShrink: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        borderTop: '1px solid var(--border-subtle)',
-        background: 'var(--bg-sidebar)',
-      }}
+      style={
+        embedded
+          ? {
+              flex: 1,
+              minHeight: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              background: 'var(--bg-sidebar)',
+            }
+          : {
+              height,
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              borderTop: '1px solid var(--border-subtle)',
+              background: 'var(--bg-sidebar)',
+            }
+      }
     >
       <div
         style={{
@@ -227,11 +315,22 @@ export function TerminalDrawer({
           padding: '0 8px',
           borderBottom: '1px solid var(--border-subtle)',
           gap: 6,
+          flexShrink: 0,
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 3, overflowX: 'auto', minWidth: 0 }}>
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 3,
+            overflowX: 'auto',
+            scrollbarWidth: 'none',
+            minWidth: 0,
+          }}
+        >
           {tabs.map((tab) => {
-            const active = tab.id === activeTabId;
+            const tabActive = tab.id === activeTabId;
             return (
               <div
                 key={tab.id}
@@ -242,10 +341,12 @@ export function TerminalDrawer({
                   height: 24,
                   padding: '0 6px 0 8px',
                   borderRadius: 6,
-                  background: active ? 'var(--bg-surface-active)' : 'transparent',
-                  border: active ? '1px solid var(--border-subtle)' : '1px solid transparent',
+                  background: tabActive ? 'var(--bg-surface-active)' : 'transparent',
+                  border: tabActive ? '1px solid var(--border-subtle)' : '1px solid transparent',
                   fontSize: 'calc(11.5px * var(--text-scale, 1))',
-                  color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  color: tabActive ? 'var(--text-primary)' : 'var(--text-muted)',
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
                 }}
               >
                 <button
@@ -254,7 +355,9 @@ export function TerminalDrawer({
                   style={{
                     border: 'none',
                     background: 'transparent',
+                    color: 'inherit',
                     padding: 0,
+                    whiteSpace: 'nowrap',
                     fontSize: 'calc(11.5px * var(--text-scale, 1))',
                     cursor: 'pointer',
                   }}
@@ -296,6 +399,7 @@ export function TerminalDrawer({
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
             }}
           >
             <Plus size={13} aria-hidden="true" />
@@ -313,6 +417,7 @@ export function TerminalDrawer({
               borderRadius: 5,
               border: '1px solid var(--border-subtle)',
               background: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
               fontSize: 'calc(11px * var(--text-scale, 1))',
             }}
           >
@@ -334,6 +439,7 @@ export function TerminalDrawer({
               borderRadius: 5,
               border: '1px solid var(--border-subtle)',
               background: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
               fontSize: 'calc(11px * var(--text-scale, 1))',
               display: 'inline-flex',
               alignItems: 'center',
@@ -365,25 +471,27 @@ export function TerminalDrawer({
             <Eraser size={12} aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            className="pressable hover-surface"
-            onClick={onClose}
-            aria-label="Close terminal drawer"
-            style={{
-              width: 26,
-              height: 26,
-              border: 'none',
-              borderRadius: 6,
-              background: 'transparent',
-              color: 'var(--text-muted)',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              className="pressable hover-surface"
+              onClick={onClose}
+              aria-label="Close terminal drawer"
+              style={{
+                width: 26,
+                height: 26,
+                border: 'none',
+                borderRadius: 6,
+                background: 'transparent',
+                color: 'var(--text-muted)',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 

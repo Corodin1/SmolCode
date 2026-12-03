@@ -493,7 +493,7 @@ export const SWARM_TOOLS: OllamaToolDef[] = [
     function: {
       name: 'swarm_spawn_worker',
       description:
-        'Spawn one or more parallel Swarm workers (or sharded workers via tasks[]). Use workspace="worktree" for parallel coders and workspace="shared" for scouts/researchers/verifiers.',
+        'Spawn parallel Swarm workers (or sharded workers via tasks[]). Pass seedFiles[] so workers skip discovery. Use workspace="worktree" for coders and "shared" for scouts/verifiers.',
       parameters: {
         type: 'object',
         properties: {
@@ -502,6 +502,11 @@ export const SWARM_TOOLS: OllamaToolDef[] = [
           brief: { type: 'string', description: 'Self-contained assignment: what the worker owns and what done looks like.' },
           workspace: { type: 'string', enum: ['worktree', 'shared'], description: 'Use "worktree" for file editors, "shared" for read-only/verifiers.' },
           threadGroupId: { type: 'string', description: 'Optional thread id from swarm_init.' },
+          seedFiles: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional workspace-relative file paths (up to 4) to prefetch into the worker initial context so it skips discovery.',
+          },
           tasks: { type: 'array', items: { type: 'string' }, description: 'Optional per-worker slice descriptions to spawn <name>-1..<name>-n.' },
           wait: { type: 'boolean', description: 'If true, wait for spawned worker(s) to finish before returning.' },
         },

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type {
   AgentStreamEvent,
   InferenceProvider,
@@ -14,18 +14,20 @@ import type {
   SwarmWorktreeDiffResult,
   ThreadRecord,
   ToolCallLog,
+  WorkingMemoryLedger,
 } from '../../src/shared/types';
 import type { InferenceRouter } from '../inference/router';
 import { isLocalProvider } from '../inference/pricing';
 import { buildAstRepoSkeleton } from '../intel/ast-repo-map';
 import {
   buildNonToolFallbackGuide,
-  estimateMessageTokens,
   estimateTokens,
+  packThreeZoneContext,
+  type StepHistoryItem,
 } from '../intel/context-packer';
 import type { RepoIndex, RepoIndexer } from '../intel/repo-indexer';
 import type { TreeSitterService } from '../intel/tree-sitter-service';
-import type { OllamaChatMessage, OllamaToolDef, ParsedToolCall } from '../ollama/client';
+import type { OllamaToolDef, ParsedToolCall } from '../ollama/client';
 import type { VramScheduler } from '../ollama/vram-scheduler';
 import type { SmolCodeStore } from '../store/database';
 import { isCompactModelTier } from '../tools/adaptive-tool-policy';
@@ -55,6 +57,7 @@ import {
 import { extractFallbackToolCalls, normalizeToolArguments, summarizeToolArgs } from './fallback-parsers';
 import { LoopGuard } from './loop-guard';
 import { TurnReadCache } from './read-cache';
+import { extractFindingsFromToolResult, recordLedgerFinding } from './working-memory';
 
 interface SwarmRuntime {
   session: SwarmSession;
@@ -68,6 +71,67 @@ interface SwarmRuntime {
   workerPromises: Map<string, Promise<void>>;
   workerWorktrees: Map<string, WorktreeHandle>;
   workerPendingMessages: Map<string, string[]>;
+  workerRoutes: Map<string, { provider: InferenceProvider; laneKey: string }>;
+  finalized: boolean;
+}
+
+function getWorkerBudgets(
+  role: SwarmWorkerRole,
+  compactTier: boolean,
+): { maxSteps: number; tokenBudget: number } {
+  if (role === 'coder') {
+    return {
+      maxSteps: compactTier ? 10 : 14,
+      tokenBudget: compactTier ? 32_000 : 48_000,
+    };
+  }
+  if (role === 'verifier') {
+    return {
+      maxSteps: compactTier ? 8 : 10,
+      tokenBudget: compactTier ? 24_000 : 32_000,
+    };
+  }
+  return {
+    maxSteps: compactTier ? 6 : 8,
+    tokenBudget: compactTier ? 18_000 : 24_000,
+  };
+}
+
+function sanitizeSeedFiles(raw?: string[]): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const norm = item.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!norm || norm.includes('..') || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+    if (out.length >= 4) break;
+  }
+  return out;
+}
+
+function synthesizeWorkerSummary(
+  reason: string,
+  ledger: WorkingMemoryLedger,
+  modifiedFiles?: string[],
+): string {
+  const parts: string[] = [reason];
+  if (ledger.findings && ledger.findings.length > 0) {
+    parts.push(`Findings:\n${ledger.findings.slice(-5).map((f) => `- ${f}`).join('\n')}`);
+  }
+  const files = modifiedFiles?.length ? modifiedFiles : ledger.modifiedFiles;
+  if (files.length > 0) {
+    parts.push(`Modified: ${files.join(', ')}`);
+  }
+  if (ledger.verifiedChecks.length > 0) {
+    parts.push(`Verified: ${ledger.verifiedChecks.slice(-3).join('; ')}`);
+  }
+  if (ledger.activeErrors.length > 0) {
+    parts.push(`Errors: ${ledger.activeErrors.slice(-2).join(' | ')}`);
+  }
+  return parts.join('\n');
 }
 
 const READ_TOOLS: OllamaToolDef[] = [
@@ -360,6 +424,8 @@ export class SwarmManager {
       workerPromises: new Map(),
       workerWorktrees: new Map(),
       workerPendingMessages: new Map(),
+      workerRoutes: new Map(),
+      finalized: false,
     };
     this.runtimes.set(params.parentTurnId, rt);
     return rt;
@@ -413,11 +479,13 @@ export class SwarmManager {
     brief: string;
     workspaceMode: SwarmWorkspaceMode;
     threadGroupId?: string;
+    seedFiles?: string[];
     tasks?: string[];
     wait?: boolean;
   }): Promise<{ workers: SwarmWorkerRecord[]; output: string }> {
     const rt = this.ensureRuntime(params);
     const baseName = sanitizeWorkerName(params.name, params.role);
+    const seedFiles = sanitizeSeedFiles(params.seedFiles);
     const slices =
       params.tasks && params.tasks.length > 0
         ? params.tasks.map((slice, i) => ({
@@ -465,6 +533,7 @@ export class SwarmManager {
       }
 
       const now = Date.now();
+      const defaultBudget = getWorkerBudgets(params.role, false);
       const worker: SwarmWorkerRecord = {
         id: workerId,
         name: uniqueName,
@@ -475,6 +544,17 @@ export class SwarmManager {
         provider: route.provider,
         status: 'queued',
         ...(params.threadGroupId ? { threadGroupId: params.threadGroupId } : {}),
+        ...(seedFiles.length > 0 ? { seedFiles } : {}),
+        maxSteps: defaultBudget.maxSteps,
+        tokenBudget: defaultBudget.tokenBudget,
+        ledger: {
+          goal: slice.workerBrief.slice(0, 180),
+          inspectedSymbols: [],
+          findings: [],
+          modifiedFiles: [],
+          activeErrors: [],
+          verifiedChecks: [],
+        },
         ...(wtHandle?.isGitWorktree
           ? {
               worktreePath: wtHandle.worktreePath,
@@ -491,6 +571,7 @@ export class SwarmManager {
         updatedAt: now,
       };
       rt.session.workers.push(worker);
+      rt.workerRoutes.set(worker.id, { provider: route.provider, laneKey: route.laneKey });
 
       // Update plan task/thread mappings automatically if missing
       if (!rt.session.plan) {
@@ -568,6 +649,7 @@ export class SwarmManager {
     wtHandle: WorktreeHandle | null,
     provider: InferenceProvider,
     laneKey: string,
+    wakePrompt?: string,
   ): Promise<void> {
     const startedAt = Date.now();
     const workerAc = new AbortController();
@@ -601,7 +683,11 @@ export class SwarmManager {
         type: 'swarm_worker_updated',
         threadId: rt.session.threadId,
         turnId: rt.session.turnId,
-        worker: { ...worker, toolCalls: [...worker.toolCalls] },
+        worker: {
+          ...worker,
+          toolCalls: [...worker.toolCalls],
+          ...(worker.ledger ? { ledger: { ...worker.ledger } } : {}),
+        },
       });
     };
 
@@ -616,7 +702,9 @@ export class SwarmManager {
             return;
           }
           worker.status = 'working';
-          worker.currentAction = 'Initializing worker context...';
+          worker.currentAction = wakePrompt
+            ? 'Waking with follow-up message...'
+            : 'Initializing worker context...';
           emitWorker();
 
           const modelInfo = worker.model
@@ -627,11 +715,74 @@ export class SwarmManager {
           const isLocal = isLocalProvider(provider);
           const compactTier = isCompactModelTier(worker.model, provider, modelInfo);
           const toolsCapable = modelInfo?.capabilities.tools !== false;
-          const repoSkeleton = buildAstRepoSkeleton(
-            rt.index,
-            [],
-            compactTier ? 1600 : 2800,
-          ).skeleton;
+          const budgets = getWorkerBudgets(worker.role, compactTier);
+          worker.maxSteps = budgets.maxSteps;
+          worker.tokenBudget = budgets.tokenBudget;
+          const runTokenCap = worker.tokensUsed + budgets.tokenBudget;
+
+          const ledger: WorkingMemoryLedger = worker.ledger ?? {
+            goal: worker.brief.slice(0, 180),
+            inspectedSymbols: [],
+            findings: [],
+            modifiedFiles: [],
+            activeErrors: [],
+            verifiedChecks: [],
+          };
+          worker.ledger = ledger;
+
+          const guard = new LoopGuard({ compactMode: compactTier });
+          const readCache = new TurnReadCache();
+
+          // Prefetch coordinator-supplied seedFiles[] so workers skip redundant discovery steps
+          const prefetchedSlices: string[] = [];
+          if (!wakePrompt && worker.seedFiles && worker.seedFiles.length > 0) {
+            for (const relPath of worker.seedFiles.slice(0, 3)) {
+              try {
+                const rangeRes = runReadRange(effectiveWorkdir, relPath, 1, 120);
+                if (!rangeRes.output.startsWith('File not found')) {
+                  prefetchedSlices.push(
+                    `### ${relPath} (L${rangeRes.startLine}-${rangeRes.endLine})\n${rangeRes.output}`,
+                  );
+                  const span = `${relPath}:L${rangeRes.startLine}-${rangeRes.endLine}`;
+                  if (!ledger.inspectedSymbols.includes(span)) {
+                    ledger.inspectedSymbols.push(span);
+                  }
+                  recordLedgerFinding(
+                    ledger,
+                    extractFindingsFromToolResult({
+                      toolName: 'read_range',
+                      args: {
+                        filePath: relPath,
+                        startLine: rangeRes.startLine,
+                        endLine: rangeRes.endLine,
+                      },
+                      output: rangeRes.output,
+                    }),
+                  );
+                  readCache.recordRange({
+                    filePath: relPath,
+                    startLine: rangeRes.startLine,
+                    endLine: rangeRes.endLine,
+                    totalLines: rangeRes.totalLines,
+                    output: rangeRes.output,
+                    source: 'prefetch',
+                    stepId: 'prefetch',
+                    stepNumber: 0,
+                  });
+                }
+              } catch {
+                // Ignore invalid or missing seed path
+              }
+            }
+          }
+
+          const repoSkeleton =
+            prefetchedSlices.length > 0
+              ? compactTier
+                ? ''
+                : buildAstRepoSkeleton(rt.index, worker.seedFiles ?? [], 650).skeleton
+              : buildAstRepoSkeleton(rt.index, [], compactTier ? 900 : 1400).skeleton;
+
           const osShellRule =
             process.platform === 'win32'
               ? `Host OS: Windows (run_command uses cmd.exe, NOT bash; never run ls/cat/grep/head/tail/sleep/rm or standalone cd/pwd — working dir is already "${effectiveWorkdir}").`
@@ -641,15 +792,21 @@ export class SwarmManager {
             `You are Swarm Worker "@${worker.name}" (role: ${worker.role}) inside "${effectiveWorkdir}".`,
             osShellRule,
             `Workspace mode: ${wtHandle?.isGitWorktree ? `Isolated git worktree (${wtHandle.branchName}). Edit files and run checks freely.` : canWrite ? `Shared workspace (${effectiveWorkdir}). Edit carefully only within your brief.` : `Read-only inspection. Use repo_search, read_symbol, read_range, list_dir, find_files.`}`,
+            `Budget: max ${budgets.maxSteps} steps. Act on Prefetched Context & Working State without re-reading unchanged files.`,
             canWrite
               ? `Prefer patch_hashline (line:hash anchors) or <file_write>/<replace_symbol>/<replace_range> with complete code.`
               : '',
-            `Use swarm_post_message(to="@coordinator", kind="update"|"blocker"|"result", content=...) for key updates, then call finish_worker({ summary }) with exact file paths and line numbers when done.`,
+            `Post concise blockers/updates via swarm_post_message only when needed, and call finish_worker({ summary }) with exact file paths and line numbers when done.`,
             repoSkeleton ? `\n## Repo Skeleton\n${repoSkeleton}` : '',
             !toolsCapable ? `\n${buildNonToolFallbackGuide(tools)}` : '',
           ].filter(Boolean);
           const systemPrompt = systemLines.join('\n');
-          const systemTokens = estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(tools));
+          const prefixHash = createHash('sha256')
+            .update(JSON.stringify({ systemPrompt, tools: toolsCapable ? tools : [] }))
+            .digest('hex')
+            .slice(0, 16);
+          const prefixTokens =
+            estimateTokens(systemPrompt) + estimateTokens(JSON.stringify(toolsCapable ? tools : []));
 
           const opts = this.scheduler.resolveRoleOptions({
             role: sharesMainModel || worker.role === 'coder' ? 'main' : 'fast',
@@ -658,22 +815,21 @@ export class SwarmManager {
             effort: sharesMainModel ? rt.parentThread.effort : worker.role === 'coder' ? 'high' : 'medium',
             settings,
             modelInfo,
-            requiredTokens: systemTokens + estimateTokens(worker.brief) + 2048,
-            zoneATokens: systemTokens,
+            requiredTokens: prefixTokens + estimateTokens(worker.brief) + 2048,
+            zoneATokens: prefixTokens,
           });
+          const workerNumCtx = opts.options.num_ctx || (isLocal ? 12288 : 32768);
+          // Isolate worker KV slot from coordinator's slotId: 0 so workers never evict coordinator prefix
+          const workerSlotId = isLocal && sharesMainModel ? 1 : undefined;
 
-          const messages: OllamaChatMessage[] = [
-            { role: 'system', content: systemPrompt, cacheControl: 'ephemeral' },
-            { role: 'user', content: worker.brief },
-          ];
-
-          const guard = new LoopGuard();
-          const readCache = new TurnReadCache();
-          const toolSchemaTokens = estimateTokens(JSON.stringify(tools));
+          const steps: StepHistoryItem[] = [];
+          const pendingSteeringNotes: string[] = [];
+          let actionNudge: string | undefined;
           let step = 0;
           let finalSummary = '';
           let emptyResponseNudges = 0;
           let consecutiveThinkExhaustions = 0;
+          let consecutiveEscalate = 0;
           let workerThinkOverride: boolean | undefined;
 
           const isContextOverflowError = (err: unknown): boolean => {
@@ -683,94 +839,90 @@ export class SwarmManager {
             );
           };
 
-          const compactMessagesToFit = (budgetTokens: number) => {
-            const reserveOut = Math.min(opts.options.num_predict ?? 1536, Math.floor(budgetTokens * 0.35));
-            const hardPromptBudget = Math.max(1024, budgetTokens - reserveOut - toolSchemaTokens);
-            const countTokens = () =>
-              messages.reduce((acc, m) => acc + estimateMessageTokens(m), 0);
-            let est = countTokens();
-            // 1. Trim older tool outputs
-            for (let mi = 2; mi < messages.length - 3 && est > hardPromptBudget; mi++) {
-              if (messages[mi].role === 'tool' && messages[mi].content.length > 260) {
-                const prev = estimateMessageTokens(messages[mi]);
-                messages[mi] = {
-                  ...messages[mi],
-                  content: `${messages[mi].content.slice(0, 180)}\n...[trimmed for worker context]`,
-                };
-                est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
-              }
-            }
-            // 2. Compact bulky assistant tool_call payloads in older steps
-            for (let mi = 2; mi < messages.length - 2 && est > hardPromptBudget; mi++) {
-              const m = messages[mi];
-              if (m.role !== 'assistant' || !m.tool_calls?.length) continue;
-              const prev = estimateMessageTokens(m);
-              messages[mi] = {
-                ...m,
-                content: m.content.slice(0, 240),
-                tool_calls: m.tool_calls.map((tc) => ({
-                  ...tc,
-                  function: {
-                    ...tc.function,
-                    arguments:
-                      typeof tc.function.arguments === 'string' && tc.function.arguments.length > 400
-                        ? '{"_compacted":true}'
-                        : tc.function.arguments,
-                  },
-                })),
-              };
-              est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
-            }
-            // 3. Last resort: trim even latest tool output if needed
-            for (let mi = 2; mi < messages.length && est > hardPromptBudget; mi++) {
-              if (messages[mi].role === 'tool' && messages[mi].content.length > 400) {
-                const excess = Math.max(200, (est - hardPromptBudget) * 3 + 150);
-                const keep = Math.max(240, messages[mi].content.length - excess);
-                if (keep < messages[mi].content.length) {
-                  const prev = estimateMessageTokens(messages[mi]);
-                  messages[mi] = {
-                    ...messages[mi],
-                    content: `${messages[mi].content.slice(0, keep)}\n...[truncated to fit local num_ctx]`,
-                  };
-                  est -= Math.max(0, prev - estimateMessageTokens(messages[mi]));
-                }
-              }
-            }
-          };
+          const seedUserPrompt = wakePrompt
+            ? `[Follow-up Board Message for @${worker.name}]:\n${wakePrompt}\n\nOriginal brief: ${worker.brief}`
+            : worker.brief;
+          const prefetchedContext = prefetchedSlices.join('\n\n');
 
           while (!workerAc.signal.aborted) {
+            if (step >= budgets.maxSteps) {
+              finalSummary = synthesizeWorkerSummary(
+                `Reached worker step budget (${budgets.maxSteps} steps).`,
+                ledger,
+                worker.modifiedFiles,
+              );
+              break;
+            }
+            if (worker.tokensUsed >= runTokenCap) {
+              finalSummary = synthesizeWorkerSummary(
+                `Reached worker token budget (${budgets.tokenBudget.toLocaleString()} tokens).`,
+                ledger,
+                worker.modifiedFiles,
+              );
+              break;
+            }
+
             step += 1;
 
             // Drain any board messages directed to this worker
             const pendingMsgs = rt.workerPendingMessages.get(worker.name);
             if (pendingMsgs && pendingMsgs.length > 0) {
               const drained = pendingMsgs.splice(0, pendingMsgs.length);
-              messages.push({
-                role: 'user',
-                content: `[Swarm Board Messages for @${worker.name}]:\n${drained.join('\n')}`,
-              });
+              const note = `[Swarm Board Messages for @${worker.name}]:\n${drained.join('\n')}`;
+              if (steps.length > 0) {
+                const prev = steps[steps.length - 1];
+                prev.followUpUserPrompt = prev.followUpUserPrompt
+                  ? `${prev.followUpUserPrompt}\n\n${note}`
+                  : note;
+              } else {
+                pendingSteeringNotes.push(note);
+              }
             }
 
-            compactMessagesToFit(opts.options.num_ctx || (isLocal ? 12288 : 32768));
+            const packContext = (ctxBudget: number) =>
+              packThreeZoneContext({
+                immutableSystemPrompt: systemPrompt,
+                prefixHash,
+                prefixTokens,
+                toolDefs: toolsCapable ? tools : [],
+                reserveOutputTokens: Math.min(opts.options.num_predict ?? 1536, 1536),
+                priorMessages: [],
+                userPrompt: seedUserPrompt,
+                prefetchedContext,
+                ledger,
+                steps,
+                numCtx: ctxBudget,
+                steeringNotes: pendingSteeringNotes,
+                actionNudge,
+                includeTailState: steps.length > 0 || Boolean(wakePrompt),
+              });
 
-            worker.currentAction = `Step ${step}: reasoning...`;
+            const packed = packContext(workerNumCtx);
+            guard.invalidateFoldedReads(packed.foldedReadCalls);
+            actionNudge = undefined;
+
+            worker.currentAction = `Step ${step}/${budgets.maxSteps}: reasoning...`;
             emitWorker();
 
             const effectiveThink = workerThinkOverride ?? opts.think;
-            const callWorkerLlm = (thinkOverride?: boolean, numPredictCap?: number) =>
+            const callWorkerLlm = (
+              msgs: typeof packed.messages,
+              thinkOverride?: boolean,
+              numPredictCap?: number,
+            ) =>
               this.router.chatStream(
                 provider,
                 {
                   model: opts.model || worker.model,
                   think: thinkOverride ?? effectiveThink,
                   keep_alive: opts.keepAlive,
-                  ...(sharesMainModel ? { slotId: 0 } : {}),
+                  ...(workerSlotId !== undefined ? { slotId: workerSlotId } : {}),
                   options: {
                     ...opts.options,
                     num_predict: numPredictCap ?? Math.max(1536, opts.options.num_predict ?? 2048),
                   },
                   ...(toolsCapable ? { tools } : {}),
-                  messages,
+                  messages: msgs,
                   signal: workerAc.signal,
                   onContentDelta: (delta) => {
                     worker.liveContent = `${worker.liveContent ?? ''}${delta}`.slice(-4000);
@@ -781,17 +933,17 @@ export class SwarmManager {
 
             let resp: Awaited<ReturnType<InferenceRouter['chatStream']>>;
             try {
-              resp = await callWorkerLlm();
+              resp = await callWorkerLlm(packed.messages);
             } catch (streamErr) {
               if (workerAc.signal.aborted || !isContextOverflowError(streamErr)) {
                 throw streamErr;
               }
-              compactMessagesToFit(Math.max(3072, Math.floor((opts.options.num_ctx || 8192) * 0.65)));
-              resp = await callWorkerLlm(false, 1024);
+              const tightPacked = packContext(Math.max(3072, Math.floor(workerNumCtx * 0.65)));
+              resp = await callWorkerLlm(tightPacked.messages, false, 1024);
             }
 
             worker.tokensUsed += resp.promptEvalCount + resp.evalCount;
-            worker.stepsCompleted = step;
+            worker.stepsCompleted += 1;
 
             let effectiveContent = resp.content;
             let effectiveThinking = resp.thinking;
@@ -813,24 +965,24 @@ export class SwarmManager {
               if (consecutiveThinkExhaustions >= 2 && effectiveThink) {
                 workerThinkOverride = false;
               }
-              const nudgeResp = await this.router.chatStream(
-                provider,
-                {
-                  model: opts.model || worker.model,
-                  think: false,
-                  keep_alive: opts.keepAlive,
-                  options: { ...opts.options, num_predict: 1536 },
-                  ...(toolsCapable ? { tools } : {}),
-                  messages: [
-                    ...messages,
-                    {
-                      role: 'user',
-                      content: `Based on your reasoning (${effectiveThinking.slice(-500)}), emit the exact tool call or finish_worker({ summary }) now.`,
-                    },
-                  ],
-                  signal: workerAc.signal,
-                },
-                'medium',
+              if (consecutiveThinkExhaustions >= 3) {
+                finalSummary = synthesizeWorkerSummary(
+                  'Stopped after repeated reasoning-only outputs without a tool call.',
+                  ledger,
+                  worker.modifiedFiles,
+                );
+                break;
+              }
+              const nudgeResp = await callWorkerLlm(
+                [
+                  ...packed.messages,
+                  {
+                    role: 'user',
+                    content: `Based on your reasoning (${effectiveThinking.slice(-450)}), emit the exact tool call or finish_worker({ summary }) now.`,
+                  },
+                ],
+                false,
+                1200,
               );
               worker.tokensUsed += nudgeResp.promptEvalCount + nudgeResp.evalCount;
               effectiveContent = nudgeResp.content || effectiveContent;
@@ -870,35 +1022,36 @@ export class SwarmManager {
 
             if (allCalls.length === 0) {
               const prose = pasteExtraction.cleanedContent.trim();
-              if (step === 1 && emptyResponseNudges < 1) {
+              if (step === 1 && !wakePrompt && emptyResponseNudges < 1) {
                 emptyResponseNudges += 1;
-                messages.push({
-                  role: 'assistant',
-                  content: prose,
-                  ...(effectiveReasoning !== undefined ? { reasoning_content: effectiveReasoning } : {}),
-                });
-                messages.push({
-                  role: 'user',
-                  content:
-                    'You have not called any tools yet. Inspect the files directly with repo_search/read_range/read_symbol, make required edits if you are a coder, or call finish_worker({ summary }) once verified.',
+                steps.push({
+                  id: `sw-${step}`,
+                  assistantContent: prose,
+                  ...(effectiveReasoning !== undefined ? { reasoningContent: effectiveReasoning } : {}),
+                  followUpUserPrompt:
+                    'You have not called any tools yet. Inspect the target files directly with repo_search/read_range/read_symbol, make required edits if you are a coder, or call finish_worker({ summary }) once verified.',
+                  toolCalls: [],
                 });
                 continue;
               }
-              finalSummary = prose || 'Completed assigned brief.';
+              finalSummary =
+                prose || synthesizeWorkerSummary('Completed assigned brief.', ledger, worker.modifiedFiles);
               break;
             }
 
-            messages.push({
-              role: 'assistant',
-              content: pasteExtraction.cleanedContent,
-              ...(effectiveReasoning !== undefined ? { reasoning_content: effectiveReasoning } : {}),
-              tool_calls: allCalls.map((c, idx) => ({
-                id: c.id || `sw_${worker.id.slice(0, 6)}_${step}_${idx}`,
-                function: { name: c.name, arguments: c.arguments },
-              })),
-            });
+            const stepItem: StepHistoryItem = {
+              id: `sw-${step}`,
+              assistantContent: pasteExtraction.cleanedContent,
+              ...(effectiveReasoning !== undefined ? { reasoningContent: effectiveReasoning } : {}),
+              toolCalls: [],
+            };
 
             let workerFinished = false;
+            let hadMutation = false;
+            let postedBoardMsg = false;
+            let stepEscalateCount = 0;
+            const stepToolNames: string[] = [];
+
             for (let idx = 0; idx < allCalls.length; idx++) {
               const tc = allCalls[idx];
               const args = normalizeToolArguments(tc.name, tc.arguments);
@@ -914,21 +1067,23 @@ export class SwarmManager {
               };
               worker.toolCalls.push(logEntry);
               worker.currentAction = `${logEntry.toolName}: ${logEntry.summary}`;
+              stepToolNames.push(tc.name);
               emitWorker();
 
               if (tc.parseError) {
                 const outcome = guard.recordOutcome(`sw:json:${tc.name}`, true, tc.parseError);
                 const retryNote =
                   outcome.action !== 'allow' && outcome.reason ? `\n\n[${outcome.reason}]` : '';
+                if (outcome.action === 'escalate') stepEscalateCount += 1;
                 logEntry.status = 'error';
                 logEntry.durationMs = 0;
                 logEntry.resultPreview = tc.parseError.slice(0, 200);
                 emitWorker();
-                messages.push({
-                  role: 'tool',
-                  tool_name: tc.name,
-                  tool_call_id: callId,
-                  content: `Invalid tool arguments: ${tc.parseError}${retryNote}`,
+                stepItem.toolCalls.push({
+                  callId,
+                  name: tc.name,
+                  arguments: args,
+                  result: `Invalid tool arguments: ${tc.parseError}${retryNote}`,
                 });
                 continue;
               }
@@ -942,23 +1097,38 @@ export class SwarmManager {
                         argFilePath,
                         Number(args.startLine ?? 1),
                         Number(args.endLine ?? Number(args.startLine ?? 1) + 80),
-                        { stepId: `sw-${step}`, stepNumber: step },
+                        { stepId: stepItem.id, stepNumber: step },
                       )
                     : readCache.lookupSymbol(argFilePath, String(args.symbolName ?? ''), {
-                        stepId: `sw-${step}`,
+                        stepId: stepItem.id,
                         stepNumber: step,
                       });
+                if (lookup.hit === 'folded_cached') {
+                  logEntry.status = 'ok';
+                  logEntry.durationMs = Date.now() - t0;
+                  logEntry.resultPreview = lookup.output.slice(0, 200);
+                  emitWorker();
+                  stepItem.toolCalls.push({
+                    callId,
+                    name: tc.name,
+                    arguments: args,
+                    result: lookup.output,
+                    isReadOnlySlice: true,
+                  });
+                  continue;
+                }
                 if (lookup.hit === 'in_context') {
                   const cacheGuard = guard.recordInContextReadHit(tc.name, argFilePath, lookup.pointer);
+                  if (cacheGuard.action === 'escalate') stepEscalateCount += 1;
                   logEntry.status = cacheGuard.action === 'dedup' ? 'ok' : 'error';
                   logEntry.durationMs = Date.now() - t0;
                   logEntry.resultPreview = (cacheGuard.reason ?? lookup.pointer).slice(0, 200);
                   emitWorker();
-                  messages.push({
-                    role: 'tool',
-                    tool_name: tc.name,
-                    tool_call_id: callId,
-                    content: cacheGuard.reason ?? lookup.pointer,
+                  stepItem.toolCalls.push({
+                    callId,
+                    name: tc.name,
+                    arguments: args,
+                    result: cacheGuard.reason ?? lookup.pointer,
                   });
                   continue;
                 }
@@ -967,10 +1137,14 @@ export class SwarmManager {
               const attempt = guard.recordToolAttempt(tc.name, args);
               let outText: string;
               let isErr = false;
+              let isReadOnlySlice = false;
+              let isCommandOutput = false;
+              let exitCode: number | undefined;
 
               if (attempt.action === 'pivot' || attempt.action === 'escalate') {
                 outText = attempt.reason ?? 'Try a different approach.';
                 isErr = true;
+                if (attempt.action === 'escalate') stepEscalateCount += 1;
               } else if (attempt.action === 'dedup') {
                 outText = attempt.reason ?? 'Already inspected in this unchanged workspace state.';
               } else {
@@ -986,6 +1160,7 @@ export class SwarmManager {
                       (rel) => this.indexer.getCachedFileLines(effectiveWorkdir, rel),
                       cands,
                     );
+                    isReadOnlySlice = true;
                   } else if (tc.name === 'read_symbol') {
                     const symRes = runReadSymbol(
                       rt.index,
@@ -994,6 +1169,10 @@ export class SwarmManager {
                       String(args.symbolName ?? ''),
                     );
                     outText = symRes.output;
+                    isReadOnlySlice = true;
+                    guard.recordReadRefresh(argFilePath);
+                    const ref = `${argFilePath}::${String(args.symbolName ?? '')}`;
+                    if (!ledger.inspectedSymbols.includes(ref)) ledger.inspectedSymbols.push(ref);
                     readCache.recordSymbol({
                       filePath: argFilePath,
                       symbolName: String(args.symbolName ?? ''),
@@ -1001,7 +1180,7 @@ export class SwarmManager {
                       endLine: symRes.endLine,
                       output: symRes.output,
                       source: 'tool',
-                      stepId: `sw-${step}`,
+                      stepId: stepItem.id,
                       stepNumber: step,
                     });
                   } else if (tc.name === 'read_range') {
@@ -1012,6 +1191,10 @@ export class SwarmManager {
                       Number(args.endLine ?? 120),
                     );
                     outText = rangeRes.output;
+                    isReadOnlySlice = true;
+                    guard.recordReadRefresh(argFilePath);
+                    const span = `${argFilePath}:L${rangeRes.startLine}-${rangeRes.endLine}`;
+                    if (!ledger.inspectedSymbols.includes(span)) ledger.inspectedSymbols.push(span);
                     readCache.recordRange({
                       filePath: argFilePath,
                       startLine: rangeRes.startLine,
@@ -1019,7 +1202,7 @@ export class SwarmManager {
                       totalLines: rangeRes.totalLines,
                       output: rangeRes.output,
                       source: 'tool',
-                      stepId: `sw-${step}`,
+                      stepId: stepItem.id,
                       stepNumber: step,
                     });
                   } else if (tc.name === 'list_dir') {
@@ -1028,12 +1211,14 @@ export class SwarmManager {
                       String(args.dirPath ?? '.'),
                       Number(args.maxDepth ?? 3),
                     );
+                    isReadOnlySlice = true;
                   } else if (tc.name === 'find_files') {
                     outText = runFindFiles(
                       effectiveWorkdir,
                       String(args.pattern ?? '*'),
                       args.pathPrefix ? String(args.pathPrefix) : undefined,
                     );
+                    isReadOnlySlice = true;
                   } else if (tc.name === '__code_paste_write' && canWrite) {
                     const res = await runWriteFilePaste({
                       workdir: effectiveWorkdir,
@@ -1045,8 +1230,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Wrote ${argFilePath}`);
                     }
                   } else if (tc.name === '__code_paste_symbol' && canWrite) {
@@ -1063,8 +1251,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Updated ${argFilePath}::${String(args.symbolName ?? '')}`);
                     }
                   } else if (tc.name === '__code_paste_range' && canWrite) {
@@ -1080,8 +1271,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
                     }
                   } else if (tc.name === 'patch_hashline' && canWrite) {
@@ -1098,8 +1292,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
                     }
                   } else if (tc.name === 'patch_file' && canWrite) {
@@ -1114,8 +1311,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Patched ${argFilePath}`);
                     }
                   } else if (tc.name === 'create_file' && canWrite) {
@@ -1129,8 +1329,11 @@ export class SwarmManager {
                     outText = res.output;
                     isErr = !res.ok;
                     if (res.ok) {
+                      hadMutation = true;
                       guard.invalidateOnMutation(argFilePath);
+                      guard.recordAppliedEdit(argFilePath);
                       readCache.invalidate(argFilePath);
+                      if (!ledger.modifiedFiles.includes(argFilePath)) ledger.modifiedFiles.push(argFilePath);
                       this.pushTimeline(rt, 'edit', worker.name, `Wrote ${argFilePath}`);
                     }
                   } else if (tc.name === 'delete_file' && canWrite) {
@@ -1139,6 +1342,7 @@ export class SwarmManager {
                       filePath: argFilePath,
                       readOnly: rt.parentThread.approvalPolicy === 'read-only',
                     }).output;
+                    hadMutation = true;
                     guard.invalidateOnMutation(argFilePath);
                     readCache.invalidate(argFilePath);
                     this.pushTimeline(rt, 'edit', worker.name, `Deleted ${argFilePath}`);
@@ -1152,12 +1356,22 @@ export class SwarmManager {
                     });
                     outText = res.output;
                     isErr = res.exitCode !== 0;
+                    isCommandOutput = true;
+                    exitCode = res.exitCode;
+                    if (!isErr) {
+                      ledger.verifiedChecks.push(`${cmd.slice(0, 48)} (ok)`);
+                      if (ledger.verifiedChecks.length > 6) ledger.verifiedChecks.shift();
+                    } else {
+                      ledger.activeErrors.push(`${cmd.slice(0, 40)}: ${outText.slice(0, 120)}`);
+                      if (ledger.activeErrors.length > 4) ledger.activeErrors.shift();
+                    }
                     this.pushTimeline(rt, 'verify', worker.name, `Ran: ${cmd.slice(0, 60)}`);
                   } else if (tc.name === 'swarm_post_message') {
                     const msgTo = String(args.to ?? '@coordinator');
                     const msgKind = (args.kind as SwarmBoardMessage['kind']) || 'update';
                     const msgContent = String(args.content ?? '').trim();
                     this.postBoardMessageInternal(rt, worker.name, msgTo, msgKind, msgContent, worker.id);
+                    postedBoardMsg = true;
                     outText = `Posted message to ${msgTo} on Shared Swarm Board.`;
                   } else if (tc.name === 'finish_worker') {
                     finalSummary = String(args.summary ?? '').trim() || 'Task completed.';
@@ -1173,7 +1387,18 @@ export class SwarmManager {
                 }
               }
 
+              recordLedgerFinding(
+                ledger,
+                extractFindingsFromToolResult({
+                  toolName: tc.name,
+                  args,
+                  output: outText,
+                  isError: isErr,
+                }),
+              );
+
               const outcome = guard.recordOutcome(`sw:${tc.name}`, isErr, outText);
+              if (outcome.action === 'escalate') stepEscalateCount += 1;
               const retryNote =
                 outcome.action !== 'allow' && outcome.reason ? `\n\n[${outcome.reason}]` : '';
               logEntry.status = isErr ? 'error' : 'ok';
@@ -1181,15 +1406,55 @@ export class SwarmManager {
               logEntry.resultPreview = outText.slice(0, 200);
               emitWorker();
 
-              messages.push({
-                role: 'tool',
-                tool_name: tc.name,
-                tool_call_id: callId,
-                content: `${outText.slice(0, 6500)}${retryNote}`,
+              stepItem.toolCalls.push({
+                callId,
+                name: tc.name,
+                arguments: args,
+                result: `${outText.slice(0, 6500)}${retryNote}`,
+                isReadOnlySlice,
+                isCommandOutput,
+                exitCode,
               });
             }
 
+            steps.push(stepItem);
+
             if (workerFinished) break;
+
+            if (stepEscalateCount > 0) {
+              consecutiveEscalate += 1;
+              if (consecutiveEscalate >= 2) {
+                throw new Error(
+                  synthesizeWorkerSummary(
+                    'Halted by LoopGuard after repeated failed tool attempts.',
+                    ledger,
+                    worker.modifiedFiles,
+                  ),
+                );
+              }
+            } else {
+              consecutiveEscalate = 0;
+            }
+
+            const spin = guard.recordStepProgress({
+              toolNames: stepToolNames,
+              hadMutation,
+              hadPlanOrQuestion: postedBoardMsg,
+              hadFinish: workerFinished,
+              inspectedFiles: ledger.inspectedSymbols,
+            });
+            if (spin.action === 'nudge') {
+              actionNudge = spin.reason;
+              const hardSpinCap = worker.role === 'coder' ? 7 : 6;
+              if (spin.streak >= hardSpinCap) {
+                finalSummary = synthesizeWorkerSummary(
+                  `Stopped after ${spin.streak} consecutive read-only steps without action.`,
+                  ledger,
+                  worker.modifiedFiles,
+                );
+                break;
+              }
+            }
           }
 
           if (workerAc.signal.aborted) {
@@ -1209,7 +1474,9 @@ export class SwarmManager {
           }
 
           worker.status = 'done';
-          worker.summary = finalSummary || 'Completed assigned task.';
+          worker.summary =
+            finalSummary ||
+            synthesizeWorkerSummary('Completed assigned task.', ledger, worker.modifiedFiles);
           worker.currentAction = 'Completed';
           this.postBoardMessageInternal(
             rt,
@@ -1262,14 +1529,35 @@ export class SwarmManager {
     };
     rt.session.messages.push(msg);
 
-    // Deliver to targeted active workers' inbox
+    // Deliver to targeted active workers' inbox, or wake a completed worker on explicit @worker mention
     const cleanTarget = to.trim().replace(/^@+/, '').toLowerCase();
+    const canWakeTarget =
+      !rt.finalized &&
+      !rt.parentSignal.aborted &&
+      (from === 'coordinator' || from === 'user') &&
+      kind !== 'result' &&
+      kind !== 'brief' &&
+      cleanTarget !== '' &&
+      cleanTarget !== 'all' &&
+      cleanTarget !== 'coordinator';
+
     for (const w of rt.session.workers) {
+      const isMatch = cleanTarget === 'all' || cleanTarget === w.name.toLowerCase();
+      if (!isMatch) continue;
       if (w.status === 'working' || w.status === 'queued' || w.status === 'waiting') {
-        if (cleanTarget === 'all' || cleanTarget === w.name.toLowerCase()) {
-          const q = rt.workerPendingMessages.get(w.name) ?? [];
-          q.push(`From ${from} (${kind}): ${content}`);
-          rt.workerPendingMessages.set(w.name, q);
+        const q = rt.workerPendingMessages.get(w.name) ?? [];
+        q.push(`From ${from} (${kind}): ${content}`);
+        rt.workerPendingMessages.set(w.name, q);
+      } else if (canWakeTarget && w.status === 'done') {
+        const route = rt.workerRoutes.get(w.id);
+        if (route) {
+          const wtHandle = rt.workerWorktrees.get(w.id) ?? null;
+          rt.session.status = 'running';
+          w.status = 'queued';
+          w.currentAction = 'Waking on board follow-up...';
+          this.pushTimeline(rt, 'wake', w.name, `Woke @${w.name} on board message`);
+          const wakePromise = this.launchWorker(rt, w, wtHandle, route.provider, route.laneKey, content);
+          rt.workerPromises.set(w.id, wakePromise);
         }
       }
     }
@@ -1314,9 +1602,15 @@ export class SwarmManager {
           )
         : rt.session.workers;
 
-    await Promise.all(
-      targets.map((w) => rt.workerPromises.get(w.id) ?? Promise.resolve()),
-    );
+    // Wait iteratively in case a worker was woken while others finished
+    let pendingPromises = targets.map((w) => rt.workerPromises.get(w.id) ?? Promise.resolve());
+    while (pendingPromises.length > 0) {
+      await Promise.all(pendingPromises);
+      const next = targets
+        .filter((w) => w.status === 'queued' || w.status === 'working' || w.status === 'waiting')
+        .map((w) => rt.workerPromises.get(w.id) ?? Promise.resolve());
+      pendingPromises = next;
+    }
 
     const anyRunning = rt.session.workers.some(
       (w) => w.status === 'queued' || w.status === 'working' || w.status === 'waiting',
@@ -1331,7 +1625,11 @@ export class SwarmManager {
         w.modifiedFiles && w.modifiedFiles.length > 0
           ? `\n  Modified (worktree ${w.worktreeBranch}): ${w.modifiedFiles.join(', ')}`
           : '';
-      return `### @${w.name} [${w.role} · ${w.status} · ${w.tokensUsed} tok · ${w.durationMs}ms]${files}\n${w.summary || '(no summary)'}`;
+      const checks =
+        w.ledger?.verifiedChecks && w.ledger.verifiedChecks.length > 0
+          ? `\n  Verified: ${w.ledger.verifiedChecks.slice(-3).join('; ')}`
+          : '';
+      return `### @${w.name} [${w.role} · ${w.status} · ${w.stepsCompleted}/${w.maxSteps ?? '?'} steps · ${w.tokensUsed} tok]${files}${checks}\n${w.summary || '(no summary)'}`;
     });
     return report.join('\n\n') || 'No matching workers.';
   }
@@ -1376,6 +1674,7 @@ export class SwarmManager {
   finalizeTurnSwarm(turnId: string, aborted: boolean): void {
     const rt = this.runtimes.get(turnId);
     if (!rt) return;
+    rt.finalized = true;
     for (const ctrl of rt.workerControllers.values()) {
       ctrl.abort();
     }

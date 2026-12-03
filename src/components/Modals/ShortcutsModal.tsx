@@ -10,6 +10,7 @@ export const KEYBOARD_SHORTCUTS: Array<{ keys: string; action: string; group: st
   { group: 'Workspace', keys: 'Ctrl + ,', action: 'Open Settings' },
   { group: 'Workspace', keys: 'Ctrl + /', action: 'Keyboard shortcuts' },
   { group: 'Navigation', keys: 'Ctrl + B', action: 'Toggle left sidebar' },
+  { group: 'Navigation', keys: 'Ctrl + Shift + B', action: 'Toggle right workbench panel' },
   { group: 'Navigation', keys: 'Ctrl + J', action: 'Toggle integrated terminal' },
   { group: 'Navigation', keys: 'Ctrl + Shift + M', action: 'Toggle compact pop-out window' },
   { group: 'Composer', keys: 'Shift + Tab', action: 'Switch Build / Plan mode' },

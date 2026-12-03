@@ -112,6 +112,84 @@ export type GlassIntensity = 'off' | 'subtle' | 'rich';
 
 export type CenterView = 'thread' | 'skills' | 'mcp' | 'automations' | 'settings' | 'archived';
 
+export type RightPanelTab =
+  | 'home'
+  | 'files'
+  | 'changes'
+  | 'context'
+  | 'swarm'
+  | 'options'
+  | 'browser'
+  | 'terminal';
+
+export type RightPanelWorkspaceTabKind =
+  | 'files'
+  | 'file'
+  | 'changes'
+  | 'terminal'
+  | 'browser'
+  | 'swarm';
+
+export interface RightPanelWorkspaceTab {
+  id: string;
+  kind: RightPanelWorkspaceTabKind;
+  title: string;
+  filePath?: string;
+  startLine?: number;
+  endLine?: number;
+  url?: string;
+  dirty?: boolean;
+}
+
+export interface WorkspaceTreeEntry {
+  name: string;
+  relPath: string;
+  kind: 'file' | 'dir';
+  sizeBytes?: number;
+  gitStatus?: 'M' | 'A' | 'D' | 'R' | 'U' | '?';
+}
+
+export interface WorkspaceFileContent {
+  absPath: string;
+  relPath: string;
+  content: string;
+  language: string;
+  sizeBytes: number;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface GitChangeEntry {
+  relPath: string;
+  status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked';
+  staged: boolean;
+  additions?: number;
+  deletions?: number;
+}
+
+export interface GitRepoSummary {
+  isGitRepo: boolean;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  changes: GitChangeEntry[];
+}
+
+export interface GitFileDiffPayload {
+  relPath: string;
+  originalContent: string;
+  modifiedContent: string;
+  patchText: string;
+  language: string;
+}
+
+export interface InspectFileTarget {
+  projectId: string;
+  filePath: string;
+  startLine?: number;
+  endLine?: number;
+}
+
 export type SettingsTab =
   | 'general'
   | 'appearance'
@@ -329,6 +407,10 @@ export interface SwarmWorkerRecord {
   provider: InferenceProvider;
   status: SwarmWorkerStatus;
   threadGroupId?: string;
+  seedFiles?: string[];
+  maxSteps?: number;
+  tokenBudget?: number;
+  ledger?: WorkingMemoryLedger;
   worktreePath?: string;
   worktreeBranch?: string;
   modifiedFiles?: string[];
@@ -358,7 +440,18 @@ export interface SwarmBoardMessage {
 export interface SwarmTimelineEvent {
   id: string;
   timestamp: number;
-  kind: 'init' | 'spawn' | 'message' | 'edit' | 'verify' | 'merge' | 'discard' | 'kill' | 'done' | 'error';
+  kind:
+    | 'init'
+    | 'spawn'
+    | 'wake'
+    | 'message'
+    | 'edit'
+    | 'verify'
+    | 'merge'
+    | 'discard'
+    | 'kill'
+    | 'done'
+    | 'error';
   actor: string;
   summary: string;
   detail?: string;
@@ -652,6 +745,9 @@ export interface AppSettings {
   thinkingDisplay?: ThinkingDisplayMode;
   showTokenTelemetry?: boolean;
   showSwarmPaneAuto?: boolean;
+  rightPanelOpen?: boolean;
+  rightPanelWidth?: number;
+  rightPanelTab?: RightPanelTab;
   sendOnEnter?: boolean;
   defaultMainModel: string;
   defaultFastModel: string;
@@ -809,6 +905,25 @@ export interface SmolCodeApi {
     totalLines: number;
     lines: Array<{ line: number; text: string }>;
   }>;
+  listWorkspaceEntries(
+    projectId: string,
+    relDir?: string,
+    includeIgnored?: boolean,
+  ): Promise<WorkspaceTreeEntry[]>;
+  readWorkspaceFile(projectId: string, filePath: string): Promise<WorkspaceFileContent>;
+  writeWorkspaceFile(
+    projectId: string,
+    filePath: string,
+    content: string,
+  ): Promise<{ ok: boolean; relPath: string }>;
+  getGitSummary(projectId: string): Promise<GitRepoSummary>;
+  getGitFileDiff(
+    projectId: string,
+    filePath: string,
+    staged?: boolean,
+  ): Promise<GitFileDiffPayload>;
+  stageGitFile(projectId: string, filePath: string, stage: boolean): Promise<GitRepoSummary>;
+  revertGitFile(projectId: string, filePath: string): Promise<GitRepoSummary>;
   pickAttachmentFiles(projectId: string): Promise<ComposerChip[]>;
 
   // Skills, Automations, Environments & MCP
@@ -852,7 +967,8 @@ export interface SmolCodeApi {
 
   // Terminal PTY
   spawnTerminal(input: {
-    threadId: string;
+    threadId?: string;
+    projectId?: string;
     cols: number;
     rows: number;
     shellPref?: AppSettings['defaultShell'];

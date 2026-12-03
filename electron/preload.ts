@@ -67,6 +67,19 @@ const api: SmolCodeApi = {
     ipcRenderer.invoke('smolcode:search-symbols-files', projectId, query),
   readFileSlice: (projectId, filePath, startLine, endLine) =>
     ipcRenderer.invoke('smolcode:read-file-slice', projectId, filePath, startLine, endLine),
+  listWorkspaceEntries: (projectId, relDir, includeIgnored) =>
+    ipcRenderer.invoke('smolcode:list-workspace-entries', projectId, relDir, includeIgnored),
+  readWorkspaceFile: (projectId, filePath) =>
+    ipcRenderer.invoke('smolcode:read-workspace-file', projectId, filePath),
+  writeWorkspaceFile: (projectId, filePath, content) =>
+    ipcRenderer.invoke('smolcode:write-workspace-file', projectId, filePath, content),
+  getGitSummary: (projectId) => ipcRenderer.invoke('smolcode:get-git-summary', projectId),
+  getGitFileDiff: (projectId, filePath, staged) =>
+    ipcRenderer.invoke('smolcode:get-git-file-diff', projectId, filePath, staged),
+  stageGitFile: (projectId, filePath, stage) =>
+    ipcRenderer.invoke('smolcode:stage-git-file', projectId, filePath, stage),
+  revertGitFile: (projectId, filePath) =>
+    ipcRenderer.invoke('smolcode:revert-git-file', projectId, filePath),
   pickAttachmentFiles: (projectId) =>
     ipcRenderer.invoke('smolcode:pick-attachment-files', projectId),
 

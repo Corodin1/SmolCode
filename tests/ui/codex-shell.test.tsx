@@ -26,6 +26,10 @@ import { McpView } from '../../src/components/Views/McpView';
 import { SkillsView } from '../../src/components/Views/SkillsView';
 import { Sidebar } from '../../src/components/Sidebar/Sidebar';
 import { Titlebar } from '../../src/components/Titlebar';
+import { Tooltip } from '../../src/components/Common/Tooltip';
+import { BrowserTab } from '../../src/components/RightPanel/BrowserTab';
+import { FilesInspectorTab } from '../../src/components/RightPanel/FilesInspectorTab';
+import { RightWorkbenchPanel } from '../../src/components/RightPanel/RightWorkbenchPanel';
 import { App } from '../../src/App';
 import { DEFAULT_MCP_SERVERS, toDefaultServerConfig } from '../../electron/mcp/default-mcps';
 import { SwarmMissionControl } from '../../src/components/Swarm/SwarmMissionControl';
@@ -1436,44 +1440,93 @@ describe('SmolCode UI components', () => {
     }
   });
 
-  it('triggers Open with preferredEditor, persists dropdown choice, and closes menu on Escape', () => {
+  it('replaces top-right Open button with minimal Right Panel toggle and screenshot-faithful RightWorkbenchPanel home menu', () => {
+    const onToggleRightPanel = vi.fn();
     const onOpenInEditor = vi.fn();
-    render(
+    const onChangeTab = vi.fn();
+    const onToggleTerminal = vi.fn();
+
+    const { rerender } = render(
       <Titlebar
         project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
         thread={SAMPLE_THREAD}
         centerView="thread"
-        theme="dark"
         sidebarOpen={true}
-        terminalOpen={false}
-        miniWindow={false}
-        preferredEditor="auto"
+        rightPanelOpen={false}
         onToggleSidebar={vi.fn()}
-        onToggleTerminal={vi.fn()}
-        onToggleTheme={vi.fn()}
-        onToggleMiniWindow={vi.fn()}
+        onToggleRightPanel={onToggleRightPanel}
         onNewThread={vi.fn()}
         onRenameThread={vi.fn()}
-        onOpenInEditor={onOpenInEditor}
       />,
     );
 
-    const openBtn = screen.getByRole('button', { name: 'Open' });
-    fireEvent.click(openBtn);
-    expect(onOpenInEditor).toHaveBeenCalledWith('auto', false);
+    expect(screen.queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mini/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle right panel (Ctrl+Shift+B)' }));
+    expect(onToggleRightPanel).toHaveBeenCalled();
 
-    const chooserBtn = screen.getByRole('button', { name: 'Choose external editor' });
-    fireEvent.click(chooserBtn);
-    expect(screen.getByRole('menu', { name: 'Open workspace in' })).toBeInTheDocument();
+    rerender(
+      <RightWorkbenchPanel
+        width={360}
+        activeTab="home"
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        thread={SAMPLE_THREAD}
+        turns={[]}
+        settings={{ ...DEFAULT_APP_SETTINGS, preferredEditor: 'auto' }}
+        resolvedTheme="dark"
+        activeSwarm={null}
+        swarmActiveCount={0}
+        gitSummary={{
+          isGitRepo: true,
+          branch: 'main',
+          ahead: 0,
+          behind: 0,
+          changes: [{ relPath: 'src/App.tsx', status: 'modified', staged: false }],
+        }}
+        inspectTarget={null}
+        terminalOpen={false}
+        onChangeTab={onChangeTab}
+        onClose={vi.fn()}
+        onInspectFile={vi.fn()}
+        onAttachChip={vi.fn()}
+        onGitSummaryChange={vi.fn()}
+        onOpenInEditor={onOpenInEditor}
+        onToggleTerminal={onToggleTerminal}
+        onToggleTheme={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByPlaceholderText('Search files or symbols')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Options' })).not.toBeInTheDocument();
+    expect(screen.queryByText('Artifacts')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Open in Editor' })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Review/i }));
+    expect(onChangeTab).toHaveBeenCalledWith('changes');
+    fireEvent.click(screen.getByRole('button', { name: 'Open File' }));
+    expect(onChangeTab).toHaveBeenCalledWith('files');
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal' }));
+    expect(onToggleTerminal).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Browser' }));
+    expect(onChangeTab).toHaveBeenCalledWith('browser');
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    expect(onOpenInEditor).toHaveBeenCalledWith('C:\\coding Q4 2026\\SmolCode', 'explorer', false);
+
+    const moreBtn = screen.getByRole('button', { name: 'More panel options' });
+    fireEvent.click(moreBtn);
+    expect(screen.getByRole('menu', { name: 'Panel options menu' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('menuitem', { name: 'VS Code' }));
-    expect(onOpenInEditor).toHaveBeenCalledWith('vscode', true);
-    expect(screen.queryByRole('menu', { name: 'Open workspace in' })).not.toBeInTheDocument();
+    expect(onOpenInEditor).toHaveBeenCalledWith('C:\\coding Q4 2026\\SmolCode', 'vscode', true);
+    expect(screen.queryByRole('menu', { name: 'Panel options menu' })).not.toBeInTheDocument();
 
-    fireEvent.click(chooserBtn);
-    expect(screen.getByRole('menu', { name: 'Open workspace in' })).toBeInTheDocument();
+    fireEvent.click(moreBtn);
+    expect(screen.getByRole('menu', { name: 'Panel options menu' })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByRole('menu', { name: 'Open workspace in' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menu', { name: 'Panel options menu' })).not.toBeInTheDocument();
   });
 
   it('switches inference provider, manages API key, and switches Tool Call System in SettingsView', async () => {
@@ -1951,9 +2004,12 @@ describe('SmolCode UI components', () => {
     };
 
     const onOpen = vi.fn();
-    render(<SwarmSummaryCard swarm={swarm} onOpenMissionControl={onOpen} />);
+    const { container: cardContainer } = render(
+      <SwarmSummaryCard swarm={swarm} onOpenMissionControl={onOpen} />,
+    );
     expect(screen.getByText('Polish components & verify tests')).toBeInTheDocument();
     expect(screen.getByText('1 diff ready')).toBeInTheDocument();
+    expect(cardContainer.querySelector('[data-swarm-bee-icon="true"]')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Mission Control/i }));
     expect(onOpen).toHaveBeenCalledWith('turn-sw');
 
@@ -1969,6 +2025,13 @@ describe('SmolCode UI components', () => {
 
     const missionControl = screen.getByLabelText('Swarm Mission Control');
     expect(within(missionControl).getByText('Component Polish')).toBeInTheDocument();
+    expect(within(missionControl).getByLabelText('Swarm Bee & Nodes Topology')).toBeInTheDocument();
+    expect(missionControl.querySelector('[data-swarm-bee-icon="true"]')).toBeInTheDocument();
+
+    // Clicking a worker node in the radial hive graph opens the inline node inspector
+    fireEvent.click(within(missionControl).getByRole('button', { name: /Inspect worker @css-coder/i }));
+    expect(within(missionControl).getByRole('button', { name: /Merge \(1\)/i })).toBeInTheDocument();
+
     fireEvent.click(within(missionControl).getByRole('tab', { name: /Board/i }));
     expect(within(missionControl).getByText('Updated 21 themes cleanly.')).toBeInTheDocument();
 
@@ -1978,6 +2041,37 @@ describe('SmolCode UI components', () => {
 
     fireEvent.click(within(missionControl).getByRole('tab', { name: /Timeline/i }));
     expect(within(missionControl).getByText('Initialized swarm')).toBeInTheDocument();
+
+    // Embedded RightWorkbenchPanel Swarm view omits duplicate .swarm-pane-header
+    const { container: panelContainer } = render(
+      <RightWorkbenchPanel
+        width={360}
+        activeTab="swarm"
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        thread={SAMPLE_THREAD}
+        turns={[]}
+        settings={DEFAULT_APP_SETTINGS}
+        resolvedTheme="dark"
+        activeSwarm={swarm}
+        swarmActiveCount={0}
+        gitSummary={null}
+        inspectTarget={null}
+        terminalOpen={false}
+        onChangeTab={vi.fn()}
+        onClose={vi.fn()}
+        onInspectFile={vi.fn()}
+        onAttachChip={vi.fn()}
+        onGitSummaryChange={vi.fn()}
+        onOpenInEditor={vi.fn()}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(panelContainer.querySelector('.swarm-pane-header')).toBeNull();
+    expect(panelContainer.querySelector('[data-swarm-bee-icon="true"]')).toBeInTheDocument();
 
     expect(THEME_PRESETS.length).toBe(22);
     expect(THEME_PRESETS.find((p) => p.id === 'blackHole')).toMatchObject({
@@ -2462,7 +2556,7 @@ describe('SmolCode UI components', () => {
     expect(within(menu).getByText('claude-sonnet-4')).toBeInTheDocument();
   });
 
-  it('refines Titlebar breadcrumb, split editor pill, and avoids duplicate New thread when Sidebar is open', () => {
+  it('refines Titlebar breadcrumb, minimal right panel toggle, and avoids duplicate New thread when Sidebar is open', () => {
     const project = {
       id: 'p1',
       name: 'testsmolcode',
@@ -2476,18 +2570,14 @@ describe('SmolCode UI components', () => {
         project={project}
         thread={null}
         centerView="thread"
-        theme="dark"
         sidebarOpen={true}
-        terminalOpen={false}
+        rightPanelOpen={true}
         miniWindow={false}
-        preferredEditor="vscode"
         onToggleSidebar={vi.fn()}
-        onToggleTerminal={vi.fn()}
-        onToggleTheme={vi.fn()}
+        onToggleRightPanel={vi.fn()}
         onToggleMiniWindow={vi.fn()}
         onNewThread={vi.fn()}
         onRenameThread={vi.fn()}
-        onOpenInEditor={vi.fn()}
       />,
     );
 
@@ -2497,25 +2587,22 @@ describe('SmolCode UI components', () => {
     expect(screen.queryByRole('button', { name: 'New thread (Ctrl+N)' })).not.toBeInTheDocument();
     expect(container.querySelector('.ag-titlebar-workspace')).toHaveTextContent('testsmolcode');
     expect(container.querySelector('.ag-titlebar-title')).toHaveTextContent('New thread');
-    expect(container.querySelector('.ag-split-pill')).toBeInTheDocument();
+    expect(container.querySelector('.ag-panel-toggle-btn')).toHaveAttribute('data-active', 'true');
+    expect(container.querySelector('.ag-split-pill')).not.toBeInTheDocument();
 
     rerender(
       <Titlebar
         project={project}
         thread={SAMPLE_THREAD}
         centerView="thread"
-        theme="dark"
         sidebarOpen={false}
-        terminalOpen={false}
+        rightPanelOpen={false}
         miniWindow={false}
-        preferredEditor="vscode"
         onToggleSidebar={vi.fn()}
-        onToggleTerminal={vi.fn()}
-        onToggleTheme={vi.fn()}
+        onToggleRightPanel={vi.fn()}
         onToggleMiniWindow={vi.fn()}
         onNewThread={vi.fn()}
         onRenameThread={vi.fn()}
-        onOpenInEditor={vi.fn()}
       />,
     );
 
@@ -2741,5 +2828,282 @@ describe('SmolCode UI components', () => {
     expect(spacer?.style.height).toContain('--composer-dock-height');
     const scroller = spacer?.closest('[style*="overflow-y"]') as HTMLElement | null;
     expect(scroller?.style.overflowAnchor).toBe('none');
+  });
+
+  it('supports RightWorkbenchPanel multi-tab switching, closing animation flags, Open folder, and BrowserTab', async () => {
+    const onSelectWorkspaceTab = vi.fn();
+    const onCloseWorkspaceTab = vi.fn();
+    const onOpenInEditor = vi.fn();
+    const onAttachChip = vi.fn();
+
+    const { rerender, container } = render(
+      <RightWorkbenchPanel
+        width={380}
+        activeTab="home"
+        tabs={[
+          { id: 'terminal:main', kind: 'terminal', title: 'Terminal' },
+          { id: 'browser:1', kind: 'browser', title: 'Browser', url: 'http://localhost:3000' },
+          { id: 'file:src/App.tsx', kind: 'file', title: 'App.tsx', filePath: 'src/App.tsx', dirty: true },
+        ]}
+        activeWorkspaceTabId="browser:1"
+        closing={false}
+        closed={false}
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        thread={SAMPLE_THREAD}
+        turns={[]}
+        settings={DEFAULT_APP_SETTINGS}
+        resolvedTheme="dark"
+        activeSwarm={null}
+        swarmActiveCount={0}
+        gitSummary={null}
+        inspectTarget={null}
+        terminalOpen={true}
+        onChangeTab={vi.fn()}
+        onSelectWorkspaceTab={onSelectWorkspaceTab}
+        onCloseWorkspaceTab={onCloseWorkspaceTab}
+        onOpenWorkspaceTab={vi.fn()}
+        onClose={vi.fn()}
+        onInspectFile={vi.fn()}
+        onAttachChip={onAttachChip}
+        onGitSummaryChange={vi.fn()}
+        onOpenInEditor={onOpenInEditor}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Panel home' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'App.tsx' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Terminal' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Panel home' }));
+    expect(onSelectWorkspaceTab).toHaveBeenCalledWith('home');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'App.tsx' }));
+    expect(onSelectWorkspaceTab).toHaveBeenCalledWith('file:src/App.tsx');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal' }));
+    expect(onCloseWorkspaceTab).toHaveBeenCalledWith('terminal:main');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open folder' }));
+    expect(onOpenInEditor).toHaveBeenCalledWith('C:\\coding Q4 2026\\SmolCode', 'explorer', false);
+
+    // Attach current browser page chip
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Attach browser page to prompt' }));
+    });
+    expect(onAttachChip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'comment',
+        label: 'http://localhost:3000',
+      }),
+    );
+
+    // Home remains accessible when there is a single tab even if persisted activeTab !== 'home'
+    const onChangeSingle = vi.fn();
+    const onSelectSingle = vi.fn();
+    rerender(
+      <RightWorkbenchPanel
+        width={380}
+        activeTab="files"
+        tabs={[{ id: 'browser:1', kind: 'browser', title: 'Browser', url: 'http://localhost:3000' }]}
+        activeWorkspaceTabId="home"
+        closing={false}
+        closed={false}
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        thread={SAMPLE_THREAD}
+        turns={[]}
+        settings={DEFAULT_APP_SETTINGS}
+        resolvedTheme="dark"
+        activeSwarm={null}
+        swarmActiveCount={0}
+        gitSummary={null}
+        inspectTarget={null}
+        terminalOpen={false}
+        onChangeTab={onChangeSingle}
+        onSelectWorkspaceTab={onSelectSingle}
+        onCloseWorkspaceTab={vi.fn()}
+        onOpenWorkspaceTab={vi.fn()}
+        onClose={vi.fn()}
+        onInspectFile={vi.fn()}
+        onAttachChip={onAttachChip}
+        onGitSummaryChange={vi.fn()}
+        onOpenInEditor={onOpenInEditor}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: 'Panel home' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'Browser' })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Search files or symbols')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'Panel home' }));
+    expect(onSelectSingle).toHaveBeenCalledWith('home');
+    expect(onChangeSingle).toHaveBeenCalledWith('home');
+
+    // Closing & closed panel data attributes
+    rerender(
+      <RightWorkbenchPanel
+        width={380}
+        activeTab="home"
+        tabs={[]}
+        activeWorkspaceTabId="home"
+        closing={true}
+        closed={false}
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        thread={SAMPLE_THREAD}
+        turns={[]}
+        settings={DEFAULT_APP_SETTINGS}
+        resolvedTheme="dark"
+        activeSwarm={null}
+        swarmActiveCount={0}
+        gitSummary={null}
+        inspectTarget={null}
+        terminalOpen={false}
+        onChangeTab={vi.fn()}
+        onClose={vi.fn()}
+        onInspectFile={vi.fn()}
+        onAttachChip={onAttachChip}
+        onGitSummaryChange={vi.fn()}
+        onOpenInEditor={onOpenInEditor}
+        onToggleTerminal={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenFullSettings={vi.fn()}
+        onRefreshTurns={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('.right-workbench-panel')).toHaveAttribute('data-closing', 'true');
+
+    // FilesInspectorTab omits Hide build/ignored folders toggle and delegates file clicks to tabs
+    const onOpenFileTab = vi.fn();
+    render(
+      <FilesInspectorTab
+        project={{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }}
+        theme="dark"
+        preferredEditor="auto"
+        inspectTarget={null}
+        onOpenFileTab={onOpenFileTab}
+        onAttachChip={vi.fn()}
+        onOpenInEditor={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Toggle ignored folders' })).not.toBeInTheDocument();
+
+    // BrowserTab omnibar navigation
+    render(
+      <BrowserTab
+        onAttachChip={onAttachChip}
+        onToast={vi.fn()}
+      />,
+    );
+    const urlInput = screen.getByRole('textbox', { name: 'Browser URL' });
+    fireEvent.change(urlInput, { target: { value: 'localhost:5173' } });
+    fireEvent.submit(urlInput.closest('form')!);
+    expect((screen.getByRole('textbox', { name: 'Browser URL' }) as HTMLInputElement).value).toBe('http://localhost:5173');
+
+    // Global portaled Tooltip renders into document.body with fixed viewport clamping
+    vi.useFakeTimers();
+    try {
+      render(
+        <Tooltip label="Clamped global tooltip near right viewport edge" placement="top">
+          <button type="button">Hover me</button>
+        </Tooltip>,
+      );
+      const hoverBtn = screen.getByRole('button', { name: 'Hover me' });
+      const anchor = hoverBtn.parentElement!;
+      anchor.getBoundingClientRect = () =>
+        ({
+          left: 1000,
+          right: 1020,
+          top: 4,
+          bottom: 24,
+          width: 20,
+          height: 20,
+          x: 1000,
+          y: 4,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      fireEvent.mouseEnter(anchor);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      const portalTooltip = document.body.querySelector('.codex-tooltip') as HTMLElement | null;
+      expect(portalTooltip).not.toBeNull();
+      expect(portalTooltip?.parentElement).toBe(document.body);
+      expect(portalTooltip).toHaveTextContent('Clamped global tooltip near right viewport edge');
+      // Near top edge (top: 4) with placement="top" should flip to bottom and clamp left inside 1024px viewport
+      expect(portalTooltip?.getAttribute('data-placement')).toBe('bottom');
+      const resolvedLeft = parseInt(portalTooltip?.style.left || '0', 10);
+      expect(resolvedLeft).toBeGreaterThanOrEqual(8);
+      expect(resolvedLeft).toBeLessThanOrEqual(1024 - 120 - 8);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Sidebar workspace 3-dots menu dismisses on click outside and Escape, and closing flags apply cleanly
+    const { rerender: rerenderSidebar, container: sidebarContainer } = render(
+      <Sidebar
+        width={260}
+        closing={false}
+        closed={false}
+        centerView="thread"
+        projects={[{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }]}
+        threads={[SAMPLE_THREAD]}
+        activeThreadId={SAMPLE_THREAD.id}
+        skillsCount={0}
+        automationsCount={0}
+        onNewThread={vi.fn()}
+        onAddProject={vi.fn()}
+        onRemoveProject={vi.fn()}
+        onOpenProjectEnv={vi.fn()}
+        onToggleProject={vi.fn()}
+        onSelectThread={vi.fn()}
+        onRenameThread={vi.fn()}
+        onTogglePin={vi.fn()}
+        onArchiveThread={vi.fn()}
+        onDeleteThread={vi.fn()}
+        onNavigateView={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Workspace options for SmolCode' }));
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    rerenderSidebar(
+      <Sidebar
+        width={260}
+        closing={true}
+        closed={false}
+        centerView="thread"
+        projects={[{ id: 'p1', name: 'SmolCode', rootPath: 'C:\\coding Q4 2026\\SmolCode', collapsed: false, createdAt: 1 }]}
+        threads={[SAMPLE_THREAD]}
+        activeThreadId={SAMPLE_THREAD.id}
+        skillsCount={0}
+        automationsCount={0}
+        onNewThread={vi.fn()}
+        onAddProject={vi.fn()}
+        onRemoveProject={vi.fn()}
+        onOpenProjectEnv={vi.fn()}
+        onToggleProject={vi.fn()}
+        onSelectThread={vi.fn()}
+        onRenameThread={vi.fn()}
+        onTogglePin={vi.fn()}
+        onArchiveThread={vi.fn()}
+        onDeleteThread={vi.fn()}
+        onNavigateView={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+      />,
+    );
+    expect(sidebarContainer.querySelector('.left-sidebar')).toHaveAttribute('data-closing', 'true');
   });
 });

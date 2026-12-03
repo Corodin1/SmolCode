@@ -182,9 +182,10 @@
 }
 
 .codex-tooltip {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%) scale(1);
+  position: fixed;
+  left: 0;
+  top: 0;
+  transform: scale(1);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -196,6 +197,8 @@
   font-size: calc(11.5px * var(--text-scale, 1));
   font-weight: 500;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   z-index: var(--z-tooltip);
   transform-origin: var(--transform-origin, top center);
@@ -205,18 +208,15 @@
     opacity 125ms var(--ease-out);
 }
 
-.codex-tooltip[data-placement='bottom'] {
-  top: calc(100% + 6px);
-}
-
-.codex-tooltip[data-placement='top'] {
-  bottom: calc(100% + 6px);
+.codex-tooltip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @starting-style {
   .codex-tooltip {
     opacity: 0;
-    transform: translateX(-50%) scale(0.97);
+    transform: scale(0.97);
   }
 }
 
@@ -906,4 +906,290 @@
 
 [data-reduce-motion='true'] .status-orb {
   animation: none !important;
+}
+
+/* Antigravity Left Sidebar & Right Panel Transitions (Emil Kowalski rules) */
+.left-sidebar {
+  opacity: 1;
+  margin-left: 0;
+  transform: translateX(0);
+  transition:
+    margin-left 230ms var(--ease-drawer),
+    transform 230ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+  will-change: margin-left, transform, opacity;
+}
+
+.left-sidebar[data-closing='true'] {
+  opacity: 0;
+  margin-left: calc(var(--sb-panel-w, 260px) * -1);
+  transform: translateX(-12px);
+  pointer-events: none;
+  transition:
+    margin-left 230ms var(--ease-drawer),
+    transform 230ms var(--ease-drawer),
+    opacity 160ms var(--ease-out);
+}
+
+.left-sidebar[data-closed='true'] {
+  display: none !important;
+}
+
+@starting-style {
+  .left-sidebar {
+    opacity: 0;
+    margin-left: calc(var(--sb-panel-w, 260px) * -1);
+    transform: translateX(-12px);
+  }
+}
+
+.right-workbench-panel {
+  opacity: 1;
+  margin-right: 0;
+  transform: translateX(0);
+  transition:
+    margin-right 230ms var(--ease-drawer),
+    transform 230ms var(--ease-drawer),
+    opacity 180ms var(--ease-out);
+  will-change: margin-right, transform, opacity;
+}
+
+.right-workbench-panel[data-closing='true'] {
+  opacity: 0;
+  margin-right: calc(var(--wb-panel-w, 360px) * -1);
+  transform: translateX(12px);
+  pointer-events: none;
+  transition:
+    margin-right 230ms var(--ease-drawer),
+    transform 230ms var(--ease-drawer),
+    opacity 160ms var(--ease-out);
+}
+
+.right-workbench-panel[data-closed='true'] {
+  display: none !important;
+}
+
+@starting-style {
+  .right-workbench-panel {
+    opacity: 0;
+    margin-right: calc(var(--wb-panel-w, 360px) * -1);
+    transform: translateX(12px);
+  }
+}
+
+[data-resizing] .right-workbench-panel,
+[data-resizing] .left-sidebar,
+[data-resizing] .center-column {
+  transition: none !important;
+}
+
+.right-workbench-panel[data-instant='true'],
+.ag-subview-enter[data-instant='true'] {
+  transition: none !important;
+  transform: none !important;
+}
+
+.ag-wb-tab-close {
+  opacity: 0.45;
+  transition:
+    opacity 130ms var(--ease-out),
+    background-color 130ms var(--ease-out),
+    transform 130ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ag-wb-tab:hover .ag-wb-tab-close,
+  .ag-wb-tab[data-active='true'] .ag-wb-tab-close,
+  .ag-wb-tab-close:focus-visible {
+    opacity: 1;
+  }
+}
+
+.ag-subview-enter {
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    transform 170ms var(--ease-out),
+    opacity 150ms var(--ease-out);
+}
+
+@starting-style {
+  .ag-subview-enter {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .left-sidebar,
+  .left-sidebar[data-closing='true'],
+  .right-workbench-panel,
+  .right-workbench-panel[data-closing='true'],
+  .ag-subview-enter,
+  .ag-wb-tab-close,
+  .ag-switch-thumb {
+    transform: none !important;
+    transition: opacity 120ms ease !important;
+  }
+  .left-sidebar[data-closing='true'] {
+    margin-left: 0 !important;
+  }
+  .right-workbench-panel[data-closing='true'] {
+    margin-right: 0 !important;
+  }
+}
+
+[data-reduce-motion='true'] .left-sidebar,
+[data-reduce-motion='true'] .left-sidebar[data-closing='true'],
+[data-reduce-motion='true'] .right-workbench-panel,
+[data-reduce-motion='true'] .right-workbench-panel[data-closing='true'],
+[data-reduce-motion='true'] .ag-subview-enter,
+[data-reduce-motion='true'] .ag-wb-tab-close,
+[data-reduce-motion='true'] .ag-switch-thumb {
+  transform: none !important;
+  transition: opacity 100ms ease !important;
+}
+[data-reduce-motion='true'] .left-sidebar[data-closing='true'] {
+  margin-left: 0 !important;
+}
+[data-reduce-motion='true'] .right-workbench-panel[data-closing='true'] {
+  margin-right: 0 !important;
+}
+
+/* Antigravity Bee & Nodes Topology Animations (GPU transform/opacity only) */
+@keyframes swarm-wing-flutter-l {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(-16deg) scale(0.95);
+  }
+}
+
+@keyframes swarm-wing-flutter-r {
+  0%,
+  100% {
+    transform: rotate(0deg) scale(1);
+  }
+  50% {
+    transform: rotate(16deg) scale(0.95);
+  }
+}
+
+@keyframes swarm-node-antigravity-float {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -3px, 0);
+  }
+}
+
+@keyframes swarm-hive-pulse {
+  0% {
+    transform: scale(0.96);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.38);
+    opacity: 0;
+  }
+}
+
+@keyframes swarm-link-dash-flow {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+
+.swarm-bee-wing-l,
+.swarm-bee-wing-r {
+  transform-box: view-box;
+  transform-origin: 12px 10.5px;
+}
+
+.swarm-bee-icon[data-active='true'] .swarm-bee-wing-l {
+  animation: swarm-wing-flutter-l 220ms var(--ease-in-out) infinite;
+}
+
+.swarm-bee-icon[data-active='true'] .swarm-bee-wing-r {
+  animation: swarm-wing-flutter-r 220ms var(--ease-in-out) infinite;
+}
+
+.swarm-hive-node-bob[data-floating='true'] {
+  animation: swarm-node-antigravity-float 2.6s var(--ease-in-out) var(--node-delay, 0ms) infinite;
+  will-change: transform;
+}
+
+.swarm-hive-pulse-ring {
+  animation: swarm-hive-pulse 1.9s var(--ease-out) infinite;
+  will-change: transform, opacity;
+}
+
+.swarm-hive-link[data-status='working'],
+.swarm-hive-link[data-status='queued'],
+.swarm-hive-link[data-status='waiting'] {
+  animation: swarm-link-dash-flow 1.1s linear infinite;
+}
+
+.swarm-hive-hub-btn,
+.swarm-hive-node-btn {
+  transition:
+    transform 160ms var(--ease-out),
+    border-color 140ms ease,
+    box-shadow 160ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .swarm-hive-hub-btn:hover,
+  .swarm-hive-node-btn:hover {
+    transform: scale(1.07);
+    border-color: var(--accent-brand);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .swarm-bee-icon[data-active='true'] .swarm-bee-wing-l,
+  .swarm-bee-icon[data-active='true'] .swarm-bee-wing-r,
+  .swarm-hive-node-bob[data-floating='true'],
+  .swarm-hive-pulse-ring,
+  .swarm-hive-link[data-status='working'],
+  .swarm-hive-link[data-status='queued'],
+  .swarm-hive-link[data-status='waiting'] {
+    animation: none !important;
+  }
+  .swarm-link-packet {
+    display: none;
+  }
+  .swarm-hive-hub-btn,
+  .swarm-hive-node-btn {
+    transform: none !important;
+    transition: border-color 120ms ease;
+  }
+}
+
+[data-reduce-motion='true'] .swarm-bee-icon[data-active='true'] .swarm-bee-wing-l,
+[data-reduce-motion='true'] .swarm-bee-icon[data-active='true'] .swarm-bee-wing-r,
+[data-reduce-motion='true'] .swarm-hive-node-bob[data-floating='true'],
+[data-reduce-motion='true'] .swarm-hive-pulse-ring,
+[data-reduce-motion='true'] .swarm-hive-link[data-status='working'],
+[data-reduce-motion='true'] .swarm-hive-link[data-status='queued'],
+[data-reduce-motion='true'] .swarm-hive-link[data-status='waiting'] {
+  animation: none !important;
+}
+
+[data-reduce-motion='true'] .swarm-link-packet {
+  display: none;
+}
+
+[data-reduce-motion='true'] .swarm-hive-hub-btn,
+[data-reduce-motion='true'] .swarm-hive-node-btn {
+  transform: none !important;
+  transition: border-color 100ms ease;
 }

@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { CenterView, ProjectRecord, ThreadRecord } from '../../shared/types';
 import { ThreadRow } from './ThreadRow';
 
@@ -41,10 +41,14 @@ interface SidebarProps {
   onDeleteThread: (threadId: string) => void;
   onNavigateView: (view: CenterView) => void;
   onOpenShortcuts: () => void;
+  closing?: boolean;
+  closed?: boolean;
 }
 
 export function Sidebar({
   width,
+  closing = false,
+  closed = false,
   centerView,
   projects,
   threads,
@@ -72,6 +76,29 @@ export function Sidebar({
   const [sortBy, setSortBy] = useState<'updated' | 'created'>('updated');
   const [projectMenuId, setProjectMenuId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!projectMenuId) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target;
+      if (
+        target instanceof Element &&
+        target.closest(`[data-workspace-menu-root="${projectMenuId}"]`)
+      ) {
+        return;
+      }
+      setProjectMenuId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setProjectMenuId(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [projectMenuId]);
+
   const activeThreads = useMemo(() => threads.filter((t) => !t.archived), [threads]);
   const archivedCount = threads.length - activeThreads.length;
 
@@ -96,7 +123,10 @@ export function Sidebar({
   return (
     <aside
       className="left-sidebar"
-      style={{ width }}
+      data-closing={closing ? 'true' : undefined}
+      data-closed={closed ? 'true' : undefined}
+      aria-hidden={closed ? true : undefined}
+      style={{ width, '--sb-panel-w': `${width}px` } as React.CSSProperties}
       aria-label="Workspace and thread navigation"
     >
       {/* Primary Navigation */}
@@ -332,7 +362,11 @@ export function Sidebar({
             const menuOpen = projectMenuId === project.id;
 
             return (
-              <div key={project.id} style={{ marginBottom: 6, position: 'relative' }}>
+              <div
+                key={project.id}
+                data-workspace-menu-root={project.id}
+                style={{ marginBottom: 6, position: 'relative' }}
+              >
                 <div
                   className="hover-reveal-parent"
                   style={{

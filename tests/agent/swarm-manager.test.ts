@@ -282,4 +282,247 @@ describe('Antigravity Swarm engine & built-in /swarm skill', () => {
     orch.dispose();
     store.close();
   });
+
+  it('enforces seedFiles prefetch, read-only spin cap, on-demand @worker wake, and strict SWARM_TOOLS gating', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'smolcode-swarm-caps-'));
+    const blobDir = mkdtempSync(join(tmpdir(), 'smolcode-swarm-caps-blobs-'));
+    writeFileSync(join(dir, 'auth.ts'), 'export const tokenTtlMs = 3600_000;\nexport function verify() { return true; }\n', 'utf8');
+
+    let nonSwarmToolsSeen: string[] = [];
+    let coordStep = 0;
+    let workerPromptWithSeed = '';
+    let workerWakePrompt = '';
+    let wakeSeen = false;
+
+    const server: Server = createServer((req, res) => {
+      if (req.url === '/api/show') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ capabilities: ['tools'] }));
+        return;
+      }
+      if (req.url === '/api/chat') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(Buffer.from(c)));
+        req.on('end', () => {
+          const reqJson = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            messages: Array<{ role: string; content: string }>;
+            tools?: Array<{ function: { name: string } }>;
+          };
+          const sys = reqJson.messages[0]?.content ?? '';
+          const userSeed =
+            reqJson.messages.find((m) => m.role === 'user' && m.content.includes('[Follow-up Board Message'))
+              ?.content ??
+            [...reqJson.messages].reverse().find((m) => m.role === 'user')?.content ??
+            '';
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+
+          if (sys.includes('Swarm Worker')) {
+            if (userSeed.includes('[Follow-up Board Message for @spinner]')) {
+              wakeSeen = true;
+              workerWakePrompt = reqJson.messages.map((m) => m.content).join('\n');
+              res.write(
+                JSON.stringify({
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      {
+                        function: {
+                          name: 'finish_worker',
+                          arguments: { summary: 'Woke with preserved findings and confirmed verify().' },
+                        },
+                      },
+                    ],
+                  },
+                  done: false,
+                }) + '\n',
+              );
+            } else {
+              if (!workerPromptWithSeed) workerPromptWithSeed = userSeed;
+              // Simulate a looping scout that keeps issuing list_dir forever
+              res.write(
+                JSON.stringify({
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      {
+                        function: {
+                          name: 'list_dir',
+                          arguments: { dirPath: '.' },
+                        },
+                      },
+                    ],
+                  },
+                  done: false,
+                }) + '\n',
+              );
+            }
+          } else if (userSeed.includes('Audit auth.ts carefully') && !userSeed.includes('/swarm')) {
+            nonSwarmToolsSeen = (reqJson.tools ?? []).map((t) => t.function.name);
+            res.write(
+              JSON.stringify({
+                message: {
+                  role: 'assistant',
+                  content: '',
+                  tool_calls: [
+                    { function: { name: 'finish_turn', arguments: { summary: 'Audited directly without swarm bloat.' } } },
+                  ],
+                },
+                done: false,
+              }) + '\n',
+            );
+          } else {
+            coordStep += 1;
+            if (coordStep === 1) {
+              res.write(
+                JSON.stringify({
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      {
+                        function: {
+                          name: 'swarm_init',
+                          arguments: { title: 'Cap & Wake Swarm', goalTitle: 'Test caps and wake', goalLine: 'Verify seedFiles and wake.' },
+                        },
+                      },
+                      {
+                        function: {
+                          name: 'swarm_spawn_worker',
+                          arguments: {
+                            name: 'spinner',
+                            role: 'scout',
+                            brief: 'Inspect auth.ts.',
+                            workspace: 'shared',
+                            seedFiles: ['auth.ts'],
+                            wait: true,
+                          },
+                        },
+                      },
+                    ],
+                  },
+                  done: false,
+                }) + '\n',
+              );
+            } else if (coordStep === 2) {
+              res.write(
+                JSON.stringify({
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      {
+                        function: {
+                          name: 'swarm_post_message',
+                          arguments: { to: '@spinner', kind: 'question', content: 'Double-check verify() export.' },
+                        },
+                      },
+                      { function: { name: 'swarm_wait', arguments: { workerNames: ['spinner'] } } },
+                    ],
+                  },
+                  done: false,
+                }) + '\n',
+              );
+            } else {
+              res.write(
+                JSON.stringify({
+                  message: {
+                    role: 'assistant',
+                    content: '',
+                    tool_calls: [
+                      { function: { name: 'finish_turn', arguments: { summary: 'Verified spin cap and wake.' } } },
+                    ],
+                  },
+                  done: false,
+                }) + '\n',
+              );
+            }
+          }
+
+          res.write(
+            JSON.stringify({
+              done: true,
+              prompt_eval_count: 40,
+              prompt_eval_duration: 4_000_000,
+              eval_count: 15,
+              eval_duration: 6_000_000,
+            }) + '\n',
+          );
+          res.end();
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(
+      () => new Promise<void>((resolve) => server.close(() => resolve())),
+      () => rmSync(dir, { recursive: true, force: true }),
+      () => rmSync(blobDir, { recursive: true, force: true }),
+    );
+
+    const store = new SmolCodeStore(':memory:');
+    store.updateSettings({
+      ollamaBaseUrl: baseUrl,
+      defaultMainModel: 'qwen3.5:14b',
+      defaultFastModel: 'qwen3:1.7b',
+      adaptiveNumCtx: false,
+    });
+    const ollama = new OllamaClient(baseUrl);
+    const orch = new AgentOrchestrator(
+      store,
+      new SnapshotManager(store, blobDir),
+      ollama,
+      new VramScheduler(ollama),
+      new TreeSitterService(),
+      undefined,
+      new InferenceRouter(ollama, store, new SecretsManager()),
+    );
+    const proj = store.upsertProject({ name: 'cap-proj', rootPath: dir });
+    const thread = store.createThread({
+      projectId: proj.id,
+      title: 'Cap & Wake Test',
+      interactionMode: 'build',
+      mainModel: 'qwen3.5:14b',
+      fastModel: 'qwen3:1.7b',
+      effort: 'high',
+      approvalPolicy: 'auto',
+      draftText: '',
+      draftChips: [],
+      status: 'idle',
+      unread: false,
+      pinned: false,
+    });
+
+    // 1. Non-swarm high-effort prompt with "Audit" must NOT load SWARM_TOOLS
+    await orch.runUserTurn({ threadId: thread.id, content: 'Audit auth.ts carefully' });
+    expect(nonSwarmToolsSeen.length).toBeGreaterThan(0);
+    expect(nonSwarmToolsSeen).not.toContain('swarm_init');
+    expect(nonSwarmToolsSeen).not.toContain('swarm_spawn_worker');
+
+    // 2. /swarm run: seedFiles prefetched, spinning scout capped cleanly, then woken via @spinner
+    await orch.runUserTurn({ threadId: thread.id, content: '/swarm Audit auth.ts' });
+    const turns = store.listTurns(thread.id);
+    const swarmTurn = turns[turns.length - 1];
+    const swarm = swarmTurn.swarm as SwarmSession;
+    expect(swarm).toBeDefined();
+    expect(workerPromptWithSeed).toContain('auth.ts');
+    expect(workerPromptWithSeed).toContain('tokenTtlMs');
+    const spinner = swarm.workers.find((w) => w.name === 'spinner');
+    expect(spinner).toBeDefined();
+    expect(spinner?.stepsCompleted).toBeLessThanOrEqual(7); // capped at 6 spin + 1 wake step
+    expect(spinner?.ledger?.findings?.some((f) => f.includes('tokenTtlMs'))).toBe(true);
+    expect(wakeSeen).toBe(true);
+    expect(workerWakePrompt).toContain('Working State');
+    expect(swarm.timeline.some((ev) => ev.kind === 'wake')).toBe(true);
+    expect(spinner?.summary).toContain('Woke with preserved findings');
+
+    orch.dispose();
+    store.close();
+  });
 });
